@@ -58,6 +58,14 @@ enum PredictionBucket {
   ELEVEN_PLUS  @map("11+")
 }
 
+enum ExtraType {
+  none
+  wide
+  no_ball
+  bye
+  leg_bye
+}
+
 enum CommentaryStatus {
   pending
   ready
@@ -85,18 +93,26 @@ model User {
 }
 
 model Match {
-  id             String      @id @default(uuid()) @db.Uuid
-  name           String      @db.VarChar(140)
-  status         MatchStatus @default(scheduled)
-  currentInnings Int         @default(1) @map("current_innings")
-  currentCycle   Int         @default(0) @map("current_cycle")
-  createdAt      DateTime    @default(now()) @map("created_at")
-  updatedAt      DateTime    @updatedAt @map("updated_at")
+  id              String      @id @default(uuid()) @db.Uuid
+  slug            String?     @unique @db.VarChar(64)
+  name            String      @db.VarChar(140)
+  status          MatchStatus @default(scheduled)
+  homeTeam        String      @default("Mumbai Mariners") @map("home_team") @db.VarChar(80)
+  awayTeam        String      @default("Bengaluru Strikers") @map("away_team") @db.VarChar(80)
+  oversPerInnings Int         @default(20) @map("overs_per_innings")
+  maxWickets      Int         @default(10) @map("max_wickets")
+  targetRuns      Int?        @map("target_runs")
+  resultSummary   String?     @map("result_summary") @db.VarChar(240)
+  currentInnings  Int         @default(1) @map("current_innings")
+  currentCycle    Int         @default(0) @map("current_cycle")
+  createdAt       DateTime    @default(now()) @map("created_at")
+  updatedAt       DateTime    @updatedAt @map("updated_at")
 
-  innings      Innings[]
-  balls        Ball[]
-  predictions  Prediction[]
-  chatMessages ChatMessage[]
+  innings       Innings[]
+  balls         Ball[]
+  predictions   Prediction[]
+  chatMessages  ChatMessage[]
+  simulatorLock SimulatorLock?
 
   @@index([status, createdAt])
   @@map("matches")
@@ -119,21 +135,24 @@ model Innings {
 }
 
 model Ball {
-  id         String      @id @default(uuid()) @db.Uuid
-  matchId    String      @map("match_id") @db.Uuid
-  inningsId  String      @map("innings_id") @db.Uuid
-  seq        Int
-  overNumber Int         @map("over_number")
-  ballNumber Int         @map("ball_number")
-  runsBat    Int         @default(0) @map("runs_bat")
-  extras     Int         @default(0)
-  totalRuns  Int         @default(0) @map("total_runs")
-  isLegal    Boolean     @default(true) @map("is_legal")
-  isWicket   Boolean     @default(false) @map("is_wicket")
-  wicketType WicketType? @map("wicket_type")
-  batter     String      @db.VarChar(80)
-  bowler     String      @db.VarChar(80)
-  createdAt  DateTime    @default(now()) @map("created_at")
+  id              String      @id @default(uuid()) @db.Uuid
+  matchId         String      @map("match_id") @db.Uuid
+  inningsId       String      @map("innings_id") @db.Uuid
+  seq             Int
+  overNumber      Int         @map("over_number")
+  ballNumber      Int         @map("ball_number")
+  runsBat         Int         @default(0) @map("runs_bat")
+  extras          Int         @default(0)
+  extraType       ExtraType   @default(none) @map("extra_type")
+  totalRuns       Int         @default(0) @map("total_runs")
+  isLegal         Boolean     @default(true) @map("is_legal")
+  isWicket        Boolean     @default(false) @map("is_wicket")
+  wicketType      WicketType? @map("wicket_type")
+  batter          String      @db.VarChar(80)
+  nonStriker      String?     @map("non_striker") @db.VarChar(80)
+  dismissedBatter String?     @map("dismissed_batter") @db.VarChar(80)
+  bowler          String      @db.VarChar(80)
+  createdAt       DateTime    @default(now()) @map("created_at")
 
   match      Match       @relation(fields: [matchId], references: [id], onDelete: Cascade)
   innings    Innings     @relation(fields: [inningsId], references: [id], onDelete: Cascade)
@@ -190,4 +209,19 @@ model Commentary {
 
   @@index([status, seq])
   @@map("commentaries")
+}
+
+// Database-backed lease lock preventing duplicate simulator ticks across
+// multiple API replicas. Works safely with Supavisor transaction pooling.
+model SimulatorLock {
+  matchId    String   @id @map("match_id") @db.Uuid
+  ownerId    String   @map("owner_id") @db.VarChar(128)
+  expiresAt  DateTime @map("expires_at")
+  acquiredAt DateTime @default(now()) @map("acquired_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@map("simulator_locks")
 }

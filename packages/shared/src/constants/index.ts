@@ -77,6 +77,7 @@ export const API_ROUTES = {
     list: '/api/matches',
     byId: (matchId: string) => `/api/matches/${matchId}`,
     balls: (matchId: string) => `/api/matches/${matchId}/balls`,
+    simulate: (matchId: string) => `/api/matches/${matchId}/simulate`,
     predictions: (matchId: string) => `/api/matches/${matchId}/predictions`,
     leaderboard: (matchId: string) => `/api/matches/${matchId}/leaderboard`,
     chat: (matchId: string) => `/api/matches/${matchId}/chat`,
