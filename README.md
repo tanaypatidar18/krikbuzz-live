@@ -4,8 +4,14 @@ A mobile-first, real-time live cricket match centre built with Next.js, Node.js,
 
 ## Current Implementation Status
 
-> **Phase 1 — Foundation & Architecture (Complete)**  
-> This repository currently contains only the monorepo foundation, strict TypeScript/lint configuration, environment templates, Docker Compose setup for local PostgreSQL and Redis, Prisma baseline schema, shared Zod contracts, minimal health endpoints, and architecture documentation. No product features (auth, simulator, scoring, WebSockets, predictions, chat, AI, push notifications, PWA, voice, or full UI pages) have been implemented yet.
+> **Phase 3 — Database & Authentication System (Complete)**  
+> Phases 1 (Foundation & Architecture), 2 (Stadium Dark Frontend UI), and 3 (Prisma PostgreSQL schema/migration/seed, JWT + bcryptjs auth, rate limiting, RBAC, `/api/users/me`, frontend Login/Signup integration) are implemented. Match simulator, WebSockets, Redis Pub/Sub, predictions engine, fan chat backend, Gemini AI, push notifications, PWA, and voice features belong to later phases.
+
+See also:
+
+- [docs/database.md](docs/database.md) — Schema, migrations, seed, pooling
+- [docs/authentication.md](docs/authentication.md) — JWT, bcrypt, cookies, RBAC, rate limits
+- [docs/api.md](docs/api.md) — Health, auth, profile, and admin status endpoints
 
 ## Planned Features
 
@@ -117,9 +123,15 @@ pnpm install
    cp .env.example .env
    ```
 
-2. Replace every `change_me_*` placeholder in `.env` with local development values (ensuring `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, and `REDIS_PASSWORD` match the credentials inside `DATABASE_URL`, `DIRECT_URL`, and `REDIS_URL`).
+2. Configure **Supabase PostgreSQL (`krikbuzz-live`, `ap-south-1`)** connection strings from **Supabase Dashboard → Connect** (see [docs/database.md](docs/database.md) for pooler vs session/direct details):
+   - `DATABASE_URL`: Supavisor **Transaction Pooler** (`port 6543`) with `?pgbouncer=true&connection_limit=1`
+   - `DIRECT_URL`: **Direct** or Supavisor **Session Pooler** (`port 5432`) for Prisma migrations
+   - `TEST_DATABASE_URL`: Separate isolated empty database for live constraint tests
+   - `JWT_SECRET`: Strong random secret (at least 32 characters)
 
-3. Keep `JWT_SECRET`, `GEMINI_API_KEY`, `DATABASE_URL`, `DIRECT_URL`, and `REDIS_URL` strictly server-side. Never prefix secrets with `NEXT_PUBLIC_`.
+   _(For local Docker instead of Supabase, fill `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, and `REDIS_PASSWORD` to match the localhost URLs.)_
+
+3. Keep `JWT_SECRET`, `GEMINI_API_KEY`, `DATABASE_URL`, `DIRECT_URL`, `TEST_DATABASE_URL`, and `REDIS_URL` strictly server-side. Never prefix secrets with `NEXT_PUBLIC_`.
 
 ## Local Development Commands
 

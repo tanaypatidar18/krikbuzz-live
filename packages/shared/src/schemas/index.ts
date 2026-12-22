@@ -41,6 +41,66 @@ export const publicUserSchema = userSchema.pick({
 });
 
 // ---------------------------------------------------------------------------
+// Authentication & User Profile Contracts (Phase 3)
+// ---------------------------------------------------------------------------
+
+export const normalizedEmailSchema = z
+  .string()
+  .trim()
+  .min(1, 'Email is required.')
+  .max(255, 'Email must be at most 255 characters.')
+  .email('Enter a valid email address.')
+  .transform((value) => value.toLowerCase());
+
+export const signupPasswordSchema = z
+  .string()
+  .min(8, 'Password must be at least 8 characters.')
+  .max(128, 'Password must be at most 128 characters.')
+  .refine((val) => /[a-z]/.test(val), 'Password must include a lowercase letter.')
+  .refine((val) => /[A-Z]/.test(val), 'Password must include an uppercase letter.')
+  .refine((val) => /\d/.test(val), 'Password must include a number.')
+  .refine((val) => /[^A-Za-z0-9]/.test(val), 'Password must include a special character.');
+
+export const signupRequestSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, 'Name must be at least 2 characters.')
+      .max(100, 'Name must be at most 100 characters.'),
+    email: normalizedEmailSchema,
+    password: signupPasswordSchema,
+  })
+  .strict();
+
+export const loginRequestSchema = z
+  .object({
+    email: normalizedEmailSchema,
+    password: z
+      .string()
+      .min(1, 'Password is required.')
+      .max(128, 'Password must be at most 128 characters.'),
+  })
+  .strict();
+
+export const authUserSchema = z.object({
+  id: z.string().uuid(),
+  name: z.string().min(1).max(100),
+  email: z.string().email(),
+  role: userRoleSchema,
+});
+
+export const authResponseSchema = z.object({
+  token: z.string().min(1),
+  user: authUserSchema,
+});
+
+export const userProfileResponseSchema = authUserSchema.extend({
+  createdAt: isoTimestampSchema,
+  updatedAt: isoTimestampSchema,
+});
+
+// ---------------------------------------------------------------------------
 // Match & Innings
 // ---------------------------------------------------------------------------
 

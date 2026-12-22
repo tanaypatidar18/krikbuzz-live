@@ -1,6 +1,8 @@
 import type { z } from 'zod';
 import type {
   apiErrorResponseSchema,
+  authResponseSchema,
+  authUserSchema,
   ballEventSchema,
   chatMessageSchema,
   chatModerationStatusSchema,
@@ -8,13 +10,16 @@ import type {
   healthResponseSchema,
   inningsSchema,
   inningsStatusSchema,
+  loginRequestSchema,
   matchFormatSchema,
   matchSchema,
   matchStatusSchema,
   predictionBucketSchema,
   predictionSchema,
   publicUserSchema,
+  signupRequestSchema,
   teamSummarySchema,
+  userProfileResponseSchema,
   userRoleSchema,
   userSchema,
   wicketTypeSchema,
@@ -26,6 +31,11 @@ import type { WS_PROTOCOL_VERSION } from '../constants/index.js';
 export type UserRole = z.infer<typeof userRoleSchema>;
 export type User = z.infer<typeof userSchema>;
 export type PublicUser = z.infer<typeof publicUserSchema>;
+export type SignupRequest = z.infer<typeof signupRequestSchema>;
+export type LoginRequest = z.infer<typeof loginRequestSchema>;
+export type AuthUser = z.infer<typeof authUserSchema>;
+export type AuthResponse = z.infer<typeof authResponseSchema>;
+export type UserProfileResponse = z.infer<typeof userProfileResponseSchema>;
 
 export type MatchFormat = z.infer<typeof matchFormatSchema>;
 export type MatchStatus = z.infer<typeof matchStatusSchema>;

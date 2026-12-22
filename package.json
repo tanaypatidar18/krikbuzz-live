@@ -23,6 +23,8 @@
     "db:generate": "prisma generate --schema=prisma/schema.prisma",
     "db:validate": "prisma validate --schema=prisma/schema.prisma",
     "db:migrate": "prisma migrate dev --schema=prisma/schema.prisma",
+    "db:migrate:deploy": "prisma migrate deploy --schema=prisma/schema.prisma",
+    "db:seed": "pnpm --filter @krikbuzz/api exec tsx ../../prisma/seed.ts",
     "db:studio": "prisma studio --schema=prisma/schema.prisma",
     "docker:up": "docker compose up -d",
     "docker:down": "docker compose down",
@@ -41,9 +43,13 @@
   },
   "pnpm": {
     "onlyBuiltDependencies": [
+      "@prisma/client",
       "@prisma/engines",
       "esbuild",
       "prisma"
     ]
+  },
+  "dependencies": {
+    "@prisma/client": "6.19.3"
   }
 }

@@ -1,8 +1,10 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
-import { Check, CheckCircle2, Eye, EyeOff } from 'lucide-react';
+import { AlertCircle, Check, CheckCircle2, Eye, EyeOff } from 'lucide-react';
+import { ApiClientError, signupWithApi } from '@/lib/api/auth';
 import { cn } from '@/lib/cn';
 import { evaluatePasswordStrength, isValidEmail } from '@/lib/validation';
 import { Button, FormField, IconButton, Input } from '@/components/ui';
@@ -16,6 +18,7 @@ interface SignupErrors {
 }
 
 export function SignupForm() {
+  const router = useRouter();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -23,14 +26,16 @@ export function SignupForm() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [errors, setErrors] = useState<SignupErrors>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [demoNotice, setDemoNotice] = useState<string | null>(null);
 
   const strength = evaluatePasswordStrength(password);
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setDemoNotice(null);
+    setFormError(null);
+    setSuccessMessage(null);
 
     const nextErrors: SignupErrors = {};
     if (!name.trim()) {
@@ -47,8 +52,9 @@ export function SignupForm() {
 
     if (!password) {
       nextErrors.password = 'Password is required.';
-    } else if (password.length < 8) {
-      nextErrors.password = 'Password must be at least 8 characters.';
+    } else if (strength.score < 4) {
+      nextErrors.password =
+        'Password must be 8+ characters with uppercase, lowercase, number, and special character.';
     }
 
     if (!confirmPassword) {
@@ -61,12 +67,32 @@ export function SignupForm() {
     if (Object.keys(nextErrors).length > 0) return;
 
     setIsSubmitting(true);
-    window.setTimeout(() => {
+    try {
+      const result = await signupWithApi({
+        name: name.trim(),
+        email: email.trim().toLowerCase(),
+        password,
+      });
+      setSuccessMessage(`Account created for ${result.user.name}. Redirecting...`);
+      router.push('/match/demo');
+    } catch (error) {
+      if (error instanceof ApiClientError) {
+        if (error.fieldErrors) {
+          setErrors({
+            ...(error.fieldErrors.name?.[0] ? { name: error.fieldErrors.name[0] } : {}),
+            ...(error.fieldErrors.email?.[0] ? { email: error.fieldErrors.email[0] } : {}),
+            ...(error.fieldErrors.password?.[0] ? { password: error.fieldErrors.password[0] } : {}),
+          });
+        }
+        setFormError(error.message);
+      } else {
+        setFormError(
+          'Unable to reach the authentication server. Confirm the API is running and try again.',
+        );
+      }
+    } finally {
       setIsSubmitting(false);
-      setDemoNotice(
-        'Form validated cleanly. Account creation and password hashing connect in Phase 3.',
-      );
-    }, 500);
+    }
   };
 
   return (
@@ -82,7 +108,7 @@ export function SignupForm() {
         </span>
       }
     >
-      <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+      <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4" noValidate>
         <FormField id="signup-name" label="Full name" error={errors.name} required>
           <Input
             id="signup-name"
@@ -96,6 +122,7 @@ export function SignupForm() {
             onChange={(event) => {
               setName(event.target.value);
               if (errors.name) setErrors((prev) => ({ ...prev, name: '' }));
+              if (formError) setFormError(null);
             }}
           />
         </FormField>
@@ -113,6 +140,7 @@ export function SignupForm() {
             onChange={(event) => {
               setEmail(event.target.value);
               if (errors.email) setErrors((prev) => ({ ...prev, email: '' }));
+              if (formError) setFormError(null);
             }}
           />
         </FormField>
@@ -134,6 +162,7 @@ export function SignupForm() {
               onChange={(event) => {
                 setPassword(event.target.value);
                 if (errors.password) setErrors((prev) => ({ ...prev, password: '' }));
+                if (formError) setFormError(null);
               }}
             />
             <IconButton
@@ -152,7 +181,6 @@ export function SignupForm() {
           </div>
         </FormField>
 
-        {/* Password strength guidance */}
         <div
           id="signup-password-strength"
           className="space-y-2 rounded-lg border border-line bg-canvas/55 p-3"
@@ -231,6 +259,7 @@ export function SignupForm() {
                 if (errors.confirmPassword) {
                   setErrors((prev) => ({ ...prev, confirmPassword: '' }));
                 }
+                if (formError) setFormError(null);
               }}
             />
             <IconButton
@@ -249,6 +278,16 @@ export function SignupForm() {
           </div>
         </FormField>
 
+        {formError ? (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-lg border border-wicket/35 bg-wicket/10 px-3.5 py-2.5 text-xs text-ink-primary"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-wicket" aria-hidden="true" />
+            <span>{formError}</span>
+          </div>
+        ) : null}
+
         <Button
           type="submit"
           variant="primary"
@@ -256,16 +295,16 @@ export function SignupForm() {
           isLoading={isSubmitting}
           className="mt-2 w-full"
         >
-          {isSubmitting ? 'Validating...' : 'Create account'}
+          {isSubmitting ? 'Creating account...' : 'Create account'}
         </Button>
 
-        {demoNotice ? (
+        {successMessage ? (
           <div
             role="status"
             className="flex items-start gap-2.5 rounded-lg border border-accent-border bg-accent-soft px-3.5 py-2.5 text-xs text-ink-primary"
           >
             <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
-            <span>{demoNotice}</span>
+            <span>{successMessage}</span>
           </div>
         ) : null}
       </form>

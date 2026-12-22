@@ -57,11 +57,21 @@ export const WS_EVENT_TYPES = [
 
 export const API_ROUTES = {
   health: '/health',
-  apiHealth: '/api/v1/health',
+  apiHealth: '/api/health',
+  apiHealthDb: '/api/health/db',
+  apiV1Health: '/api/v1/health',
   auth: {
+    signup: '/api/auth/signup',
     register: '/api/auth/register',
     login: '/api/auth/login',
+    logout: '/api/auth/logout',
     me: '/api/auth/me',
+  },
+  users: {
+    me: '/api/users/me',
+  },
+  admin: {
+    status: '/api/admin/status',
   },
   matches: {
     list: '/api/matches',

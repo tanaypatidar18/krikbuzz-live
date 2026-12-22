@@ -15,7 +15,7 @@ export function AuthShell({ title, description, children, footer }: AuthShellPro
     <div className="mx-auto flex min-h-[calc(100vh-10rem)] max-w-md flex-col justify-center px-4 py-12 sm:px-6">
       <div className="mb-6 flex flex-col items-center gap-3 text-center">
         <BrandLogo />
-        <StatusBadge tone="demo">Phase 2 UI · Auth Connects in Phase 3</StatusBadge>
+        <StatusBadge tone="accent">Protected Session · HttpOnly Cookie</StatusBadge>
       </div>
 
       <Card tone="elevated" className="p-6 sm:p-7">
@@ -33,7 +33,7 @@ export function AuthShell({ title, description, children, footer }: AuthShellPro
 
       <p className="mt-4 flex items-center justify-center gap-1.5 text-center text-xs text-ink-muted">
         <ShieldCheck className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-        Client validation only — no credentials are transmitted in Phase 2.
+        Tokens are never stored in browser localStorage.
       </p>
     </div>
   );

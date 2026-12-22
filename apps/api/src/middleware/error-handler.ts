@@ -23,6 +23,15 @@ export class AppError extends Error {
   }
 }
 
+function isMalformedJsonError(err: unknown): boolean {
+  return (
+    err instanceof SyntaxError &&
+    typeof (err as { status?: unknown }).status === 'number' &&
+    (err as { status?: number }).status === 400 &&
+    'body' in err
+  );
+}
+
 export function errorHandler(
   err: unknown,
   _req: Request,
@@ -51,7 +60,18 @@ export function errorHandler(
     return;
   }
 
-  console.error('Unhandled API error:', err);
+  if (isMalformedJsonError(err)) {
+    res.status(400).json({
+      error: {
+        code: 'INVALID_JSON',
+        message: 'Malformed JSON request body.',
+      },
+    });
+    return;
+  }
+
+  // Never log raw request bodies or sensitive auth payloads.
+  console.error('Unhandled API error:', err instanceof Error ? err.message : 'Unknown error');
 
   res.status(500).json({
     error: {

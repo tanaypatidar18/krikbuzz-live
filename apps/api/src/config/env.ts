@@ -14,15 +14,31 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   API_BASE_URL: z.string().url().default('http://localhost:4000'),
-  WEB_ORIGIN: z.string().url().default('http://localhost:3000'),
+  // Supports a single origin or comma-separated allowlist in production.
+  WEB_ORIGIN: z.string().min(1).default('http://localhost:3000'),
 
-  // Service URLs and secrets are optional during Phase 1 foundation startup;
-  // later phases enforce strict presence inside the modules that require them.
   DATABASE_URL: z.preprocess(emptyToUndefined, z.string().url().optional()),
   DIRECT_URL: z.preprocess(emptyToUndefined, z.string().url().optional()),
   REDIS_URL: z.preprocess(emptyToUndefined, z.string().url().optional()),
+
   JWT_SECRET: z.preprocess(emptyToUndefined, z.string().min(32).optional()),
   JWT_EXPIRES_IN: z.string().min(1).default('1d'),
+  JWT_ISSUER: z.string().min(1).default('krikbuzz-live-api'),
+  JWT_AUDIENCE: z.string().min(1).default('krikbuzz-live-client'),
+  BCRYPT_SALT_ROUNDS: z.coerce.number().int().min(4).max(14).default(12),
+  AUTH_COOKIE_NAME: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]+$/)
+    .default('krikbuzz_session'),
+
+  AUTH_RATE_LIMIT_WINDOW_MS: z.coerce
+    .number()
+    .int()
+    .min(1000)
+    .default(15 * 60 * 1000),
+  AUTH_RATE_LIMIT_MAX_LOGIN: z.coerce.number().int().min(1).default(10),
+  AUTH_RATE_LIMIT_MAX_SIGNUP: z.coerce.number().int().min(1).default(5),
+
   GEMINI_API_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
   GEMINI_MODEL: z.string().min(1).default('gemini-2.5-flash'),
   SIMULATOR_DEFAULT_INTERVAL_MS: z.coerce.number().int().min(500).max(60000).default(5000),
@@ -31,6 +47,19 @@ const envSchema = z.object({
 export type ApiEnv = z.infer<typeof envSchema>;
 
 let cachedEnv: ApiEnv | null = null;
+
+export function getAllowedOrigins(env: ApiEnv): string[] {
+  return env.WEB_ORIGIN.split(',')
+    .map((origin) => origin.trim())
+    .filter((origin) => origin.length > 0);
+}
+
+export function getJwtSecret(env: ApiEnv): string {
+  if (!env.JWT_SECRET) {
+    throw new Error('JWT_SECRET must be configured (minimum 32 characters).');
+  }
+  return env.JWT_SECRET;
+}
 
 export function getEnv(source: NodeJS.ProcessEnv = process.env): ApiEnv {
   if (source === process.env && cachedEnv !== null) {
