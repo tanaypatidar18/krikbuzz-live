@@ -1,0 +1,49 @@
+{
+  "name": "krikbuzz-live",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Krikbuzz Live — mobile-first real-time cricket match centre monorepo",
+  "packageManager": "pnpm@10.11.0",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @krikbuzz/shared build && pnpm --parallel --filter @krikbuzz/shared --filter @krikbuzz/api --filter @krikbuzz/web dev",
+    "dev:web": "pnpm --filter @krikbuzz/shared build && pnpm --filter @krikbuzz/web dev",
+    "dev:api": "pnpm --filter @krikbuzz/shared build && pnpm --filter @krikbuzz/api dev",
+    "build": "pnpm --filter @krikbuzz/shared build && pnpm --filter @krikbuzz/api build && pnpm --filter @krikbuzz/web build",
+    "typecheck": "pnpm --filter @krikbuzz/shared build && pnpm --recursive typecheck",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "pnpm --filter @krikbuzz/shared build && pnpm --recursive test",
+    "test:e2e": "pnpm --filter @krikbuzz/web test:e2e",
+    "db:generate": "prisma generate --schema=prisma/schema.prisma",
+    "db:validate": "prisma validate --schema=prisma/schema.prisma",
+    "db:migrate": "prisma migrate dev --schema=prisma/schema.prisma",
+    "db:studio": "prisma studio --schema=prisma/schema.prisma",
+    "docker:up": "docker compose up -d",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose logs -f"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.26.0",
+    "@next/eslint-plugin-next": "15.5.31",
+    "eslint": "^9.26.0",
+    "eslint-config-prettier": "^10.1.5",
+    "globals": "^16.0.0",
+    "prettier": "^3.5.3",
+    "prisma": "^6.7.0",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.32.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@prisma/engines",
+      "esbuild",
+      "prisma"
+    ]
+  }
+}

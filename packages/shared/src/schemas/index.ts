@@ -1,0 +1,214 @@
+import { z } from 'zod';
+import {
+  CHAT_MODERATION_STATUSES,
+  EXTRA_TYPES,
+  INNINGS_STATUSES,
+  MATCH_FORMATS,
+  MATCH_STATUSES,
+  PREDICTION_BUCKETS,
+  USER_ROLES,
+  WICKET_TYPES,
+  WS_EVENT_TYPES,
+  WS_PROTOCOL_VERSION,
+} from '../constants/index.js';
+
+// ---------------------------------------------------------------------------
+// Primitives
+// ---------------------------------------------------------------------------
+
+export const isoTimestampSchema = z.string().datetime({ offset: true });
+export const idSchema = z.string().min(1).max(128);
+
+// ---------------------------------------------------------------------------
+// Users & Roles
+// ---------------------------------------------------------------------------
+
+export const userRoleSchema = z.enum(USER_ROLES);
+
+export const userSchema = z.object({
+  id: idSchema,
+  email: z.string().email(),
+  displayName: z.string().min(2).max(60),
+  role: userRoleSchema,
+  createdAt: isoTimestampSchema,
+  updatedAt: isoTimestampSchema,
+});
+
+export const publicUserSchema = userSchema.pick({
+  id: true,
+  displayName: true,
+  role: true,
+});
+
+// ---------------------------------------------------------------------------
+// Match & Innings
+// ---------------------------------------------------------------------------
+
+export const matchFormatSchema = z.enum(MATCH_FORMATS);
+export const matchStatusSchema = z.enum(MATCH_STATUSES);
+
+export const teamSummarySchema = z.object({
+  id: idSchema,
+  name: z.string().min(1).max(80),
+  shortName: z.string().min(2).max(8),
+  logoUrl: z.string().url().optional(),
+});
+
+export const matchSchema = z.object({
+  id: idSchema,
+  title: z.string().min(1).max(140),
+  venue: z.string().min(1).max(140).optional(),
+  format: matchFormatSchema,
+  oversPerInnings: z.number().int().positive().max(50),
+  status: matchStatusSchema,
+  homeTeam: teamSummarySchema,
+  awayTeam: teamSummarySchema,
+  currentInningsNumber: z.number().int().min(1).max(4).optional(),
+  scheduledStartAt: isoTimestampSchema,
+  startedAt: isoTimestampSchema.optional(),
+  completedAt: isoTimestampSchema.optional(),
+  resultSummary: z.string().max(240).optional(),
+  createdAt: isoTimestampSchema,
+  updatedAt: isoTimestampSchema,
+});
+
+export const inningsStatusSchema = z.enum(INNINGS_STATUSES);
+
+export const inningsSchema = z.object({
+  id: idSchema,
+  matchId: idSchema,
+  inningsNumber: z.number().int().min(1).max(4),
+  battingTeamId: idSchema,
+  bowlingTeamId: idSchema,
+  status: inningsStatusSchema,
+  runs: z.number().int().min(0),
+  wickets: z.number().int().min(0).max(10),
+  legalBalls: z.number().int().min(0),
+  extras: z.number().int().min(0),
+  targetRuns: z.number().int().positive().optional(),
+  createdAt: isoTimestampSchema,
+  updatedAt: isoTimestampSchema,
+});
+
+// ---------------------------------------------------------------------------
+// Ball Event
+// ---------------------------------------------------------------------------
+
+export const extraTypeSchema = z.enum(EXTRA_TYPES);
+export const wicketTypeSchema = z.enum(WICKET_TYPES);
+
+export const ballEventSchema = z.object({
+  id: idSchema,
+  matchId: idSchema,
+  inningsId: idSchema,
+  sequenceNumber: z.number().int().positive(),
+  overNumber: z.number().int().min(0),
+  ballInOver: z.number().int().min(1),
+  isLegalDelivery: z.boolean(),
+  batsmanRuns: z.number().int().min(0).max(6),
+  extraType: extraTypeSchema,
+  extraRuns: z.number().int().min(0).max(7),
+  totalRuns: z.number().int().min(0).max(13),
+  isWicket: z.boolean(),
+  wicketType: wicketTypeSchema.optional(),
+  strikerName: z.string().min(1).max(80),
+  nonStrikerName: z.string().min(1).max(80).optional(),
+  bowlerName: z.string().min(1).max(80),
+  dismissedBatterName: z.string().min(1).max(80).optional(),
+  commentaryText: z.string().max(500).optional(),
+  aiCommentaryText: z.string().max(1000).optional(),
+  createdAt: isoTimestampSchema,
+});
+
+// ---------------------------------------------------------------------------
+// Predictions
+// ---------------------------------------------------------------------------
+
+export const predictionBucketSchema = z.enum(PREDICTION_BUCKETS);
+
+export const predictionSchema = z.object({
+  id: idSchema,
+  matchId: idSchema,
+  inningsId: idSchema,
+  userId: idSchema,
+  overNumber: z.number().int().min(0),
+  bucket: predictionBucketSchema,
+  actualRuns: z.number().int().min(0).optional(),
+  isCorrect: z.boolean().optional(),
+  pointsAwarded: z.number().int().min(0).optional(),
+  createdAt: isoTimestampSchema,
+  updatedAt: isoTimestampSchema,
+});
+
+// ---------------------------------------------------------------------------
+// Fan Chat
+// ---------------------------------------------------------------------------
+
+export const chatModerationStatusSchema = z.enum(CHAT_MODERATION_STATUSES);
+
+export const chatMessageSchema = z.object({
+  id: idSchema,
+  matchId: idSchema,
+  userId: idSchema,
+  author: publicUserSchema,
+  content: z.string().min(1).max(500),
+  moderationStatus: chatModerationStatusSchema,
+  moderationReason: z.string().max(240).optional(),
+  createdAt: isoTimestampSchema,
+});
+
+// ---------------------------------------------------------------------------
+// WebSocket Event Envelope
+// ---------------------------------------------------------------------------
+
+export const wsEventTypeSchema = z.enum(WS_EVENT_TYPES);
+
+/**
+ * Factory for strongly typed WebSocket envelopes while allowing unknown payloads
+ * to be validated safely at runtime before narrowing to a concrete event schema.
+ */
+export const createWsEventEnvelopeSchema = <T extends z.ZodTypeAny>(payloadSchema: T) =>
+  z.object({
+    version: z.literal(WS_PROTOCOL_VERSION),
+    eventId: idSchema,
+    type: wsEventTypeSchema,
+    matchId: idSchema.optional(),
+    sequence: z.number().int().min(0).optional(),
+    timestamp: isoTimestampSchema,
+    payload: payloadSchema,
+  });
+
+export const wsEventEnvelopeSchema = createWsEventEnvelopeSchema(z.unknown());
+
+export const wsClientMessageSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('subscribe'),
+    matchId: idSchema,
+  }),
+  z.object({
+    type: z.literal('unsubscribe'),
+    matchId: idSchema,
+  }),
+  z.object({
+    type: z.literal('ping'),
+  }),
+]);
+
+// ---------------------------------------------------------------------------
+// Standard API Envelopes
+// ---------------------------------------------------------------------------
+
+export const apiErrorResponseSchema = z.object({
+  error: z.object({
+    code: z.string().min(1),
+    message: z.string().min(1),
+    details: z.unknown().optional(),
+    requestId: z.string().optional(),
+  }),
+});
+
+export const healthResponseSchema = z.object({
+  status: z.enum(['ok', 'degraded']),
+  service: z.string().min(1),
+  timestamp: isoTimestampSchema,
+});

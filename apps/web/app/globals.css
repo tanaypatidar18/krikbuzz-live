@@ -1,0 +1,110 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-canvas: #060a13;
+  --color-surface: #0b1120;
+  --color-elevated: #111a2e;
+  --color-subtle: #162138;
+  --color-line: rgba(148, 163, 184, 0.14);
+  --color-line-strong: rgba(148, 163, 184, 0.26);
+
+  --color-accent: #00e676;
+  --color-accent-hover: #00c864;
+  --color-accent-ink: #04140c;
+  --color-accent-soft: rgba(0, 230, 118, 0.11);
+  --color-accent-border: rgba(0, 230, 118, 0.32);
+
+  --color-ink-primary: #f8fafc;
+  --color-ink-secondary: #cbd5e1;
+  --color-ink-muted: #8a99b0;
+
+  --color-live: #00e676;
+  --color-wicket: #f43f5e;
+  --color-boundary-four: #38bdf8;
+  --color-boundary-six: #a855f7;
+  --color-extra: #f59e0b;
+  --color-info: #60a5fa;
+
+  --font-sans: 'Inter', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Menlo, monospace;
+
+  --shadow-card: 0 12px 32px -18px rgba(0, 0, 0, 0.78);
+  --shadow-elevated: 0 18px 46px -22px rgba(0, 0, 0, 0.88);
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html {
+  background-color: var(--color-canvas);
+  color: var(--color-ink-primary);
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--color-canvas);
+  color: var(--color-ink-primary);
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+  text-rendering: optimizeLegibility;
+}
+
+/* Broadcast pitch backdrop used sparingly in the hero section only. */
+.stadium-backdrop {
+  background-image:
+    radial-gradient(64% 54% at 72% 18%, rgba(0, 230, 118, 0.12), transparent 68%),
+    radial-gradient(48% 42% at 14% 8%, rgba(56, 189, 248, 0.08), transparent 65%),
+    linear-gradient(to right, rgba(148, 163, 184, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.045) 1px, transparent 1px);
+  background-size:
+    auto,
+    auto,
+    48px 48px,
+    48px 48px;
+}
+
+/* Accessible keyboard focus indicator across all interactive elements. */
+:where(a, button, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle broadcast live-dot animation respecting prefers-reduced-motion. */
+@keyframes krikbuzz-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.92);
+  }
+}
+
+.live-dot {
+  animation: krikbuzz-pulse 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .live-dot {
+    animation: none;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

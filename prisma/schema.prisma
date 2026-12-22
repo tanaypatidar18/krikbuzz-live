@@ -1,0 +1,20 @@
+// Krikbuzz Live — Prisma Schema (Phase 1 Foundation Baseline)
+//
+// PostgreSQL is the system of record for users, matches, innings, ball events,
+// predictions, leaderboard entries, chat messages, and push subscriptions.
+//
+// Connection pooling note (Vercel / Neon / PgBouncer):
+//   - DATABASE_URL: pooled runtime URL (e.g., Neon `-pooler` endpoint)
+//   - DIRECT_URL:   unpooled direct URL used by `prisma migrate`
+//
+// Domain models and initial migrations will be introduced in Phase 2+.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
