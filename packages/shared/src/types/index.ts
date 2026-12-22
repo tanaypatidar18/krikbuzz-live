@@ -3,6 +3,7 @@ import type {
   apiErrorResponseSchema,
   authResponseSchema,
   authUserSchema,
+  ballBroadcastEventSchema,
   ballEventSchema,
   chatMessageSchema,
   chatModerationStatusSchema,
@@ -48,6 +49,7 @@ export type Innings = z.infer<typeof inningsSchema>;
 export type ExtraType = z.infer<typeof extraTypeSchema>;
 export type WicketType = z.infer<typeof wicketTypeSchema>;
 export type BallEvent = z.infer<typeof ballEventSchema>;
+export type BallBroadcastEvent = z.infer<typeof ballBroadcastEventSchema>;
 
 export type PredictionBucket = z.infer<typeof predictionBucketSchema>;
 export type Prediction = z.infer<typeof predictionSchema>;

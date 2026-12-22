@@ -240,6 +240,38 @@ export const createWsEventEnvelopeSchema = <T extends z.ZodTypeAny>(payloadSchem
 
 export const wsEventEnvelopeSchema = createWsEventEnvelopeSchema(z.unknown());
 
+/**
+ * Required Phase 5 real-time ball delivery broadcast contract.
+ * Preserves the assignment fields (`type`, `seq`, `matchId`, `innings`, `over`,
+ * `ball`, `runs`, `extras`, `wicket`, `timestamp`) while including optional
+ * display metadata used by the scoreboard UI.
+ */
+export const ballBroadcastEventSchema = z.object({
+  type: z.literal('ball'),
+  seq: z.number().int().positive(),
+  matchId: idSchema,
+  matchSlug: z.string().min(1).max(64).nullable().optional(),
+  innings: z.number().int().min(1).max(4),
+  over: z.number().int().min(0),
+  ball: z.number().int().min(1),
+  runs: z.number().int().min(0),
+  extras: z
+    .object({
+      type: z.enum(['none', 'wide', 'no_ball', 'bye', 'leg_bye']).optional(),
+      runs: z.number().int().min(0).optional(),
+    })
+    .passthrough(),
+  wicket: z.boolean(),
+  wicketType: wicketTypeSchema.nullable().optional(),
+  runsBat: z.number().int().min(0).optional(),
+  isLegal: z.boolean().optional(),
+  batter: z.string().min(1).max(80).optional(),
+  nonStriker: z.string().max(80).nullable().optional(),
+  dismissedBatter: z.string().max(80).nullable().optional(),
+  bowler: z.string().min(1).max(80).optional(),
+  timestamp: isoTimestampSchema,
+});
+
 export const wsClientMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('subscribe'),

@@ -13,6 +13,15 @@ import { createMatchesRouter } from './matches/matches.routes.js';
 import { createAuthenticateUser, requireRole } from './middleware/auth.js';
 import { errorHandler } from './middleware/error-handler.js';
 import { notFoundHandler } from './middleware/not-found.js';
+import { OutboxPublisher } from './realtime/outbox.publisher.js';
+import { PrismaOutboxRepository, type OutboxRepository } from './realtime/outbox.repository.js';
+import {
+  InMemoryEventBus,
+  isConfiguredRedisUrl,
+  RedisEventBus,
+  type RealtimeEventBus,
+} from './realtime/realtime.bus.js';
+import { RealtimeMetrics } from './realtime/realtime.metrics.js';
 import { PrismaSimulatorLock, type SimulatorLock } from './simulator/simulator.lock.js';
 import {
   PrismaSimulatorRepository,
@@ -26,19 +35,34 @@ export interface CreateAppOptions {
   readonly userRepository?: UserRepository | undefined;
   readonly simulatorRepository?: SimulatorRepository | undefined;
   readonly simulatorLock?: SimulatorLock | undefined;
+  readonly outboxRepository?: OutboxRepository | undefined;
+  readonly eventBus?: RealtimeEventBus | undefined;
+  readonly realtimeMetrics?: RealtimeMetrics | undefined;
+  readonly outboxPollIntervalMs?: number | undefined;
   readonly dbHealthCheck?:
     (() => Promise<'connected' | 'disconnected' | 'unconfigured'>) | undefined;
 }
 
 export interface AppBundle {
   readonly app: Express;
+  readonly simulatorRepository: SimulatorRepository | null;
   readonly simulatorService: SimulatorService | null;
   readonly simulatorScheduler: SimulatorScheduler | null;
+  readonly outboxPublisher: OutboxPublisher | null;
+  readonly eventBus: RealtimeEventBus;
+  readonly realtimeMetrics: RealtimeMetrics;
 }
 
 export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): AppBundle {
   const app = express();
   const allowedOrigins = getAllowedOrigins(env);
+  const realtimeMetrics = options.realtimeMetrics ?? new RealtimeMetrics();
+  const eventBus =
+    options.eventBus ??
+    (isConfiguredRedisUrl(env.REDIS_URL)
+      ? new RedisEventBus(env.REDIS_URL, realtimeMetrics)
+      : new InMemoryEventBus());
+  realtimeMetrics.redisStatus = eventBus.status;
 
   app.disable('x-powered-by');
   app.use(helmet());
@@ -68,6 +92,16 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
     res.status(statusCode).json({
       status: database === 'connected' ? 'ok' : 'degraded',
       database,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.get(API_ROUTES.apiHealthRealtime, (_req, res) => {
+    realtimeMetrics.redisStatus = eventBus.status;
+    res.status(200).json({
+      status: 'ok',
+      bus: eventBus.kind,
+      metrics: realtimeMetrics.snapshot(),
       timestamp: new Date().toISOString(),
     });
   });
@@ -110,13 +144,34 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
     });
   }
 
+  let simulatorRepository: SimulatorRepository | null = null;
   let simulatorService: SimulatorService | null = null;
   let simulatorScheduler: SimulatorScheduler | null = null;
+  let outboxPublisher: OutboxPublisher | null = null;
 
   if (options.simulatorRepository || env.DATABASE_URL) {
-    const simRepo = options.simulatorRepository ?? new PrismaSimulatorRepository(getPrismaClient());
+    simulatorRepository =
+      options.simulatorRepository ?? new PrismaSimulatorRepository(getPrismaClient());
     const simLock = options.simulatorLock ?? new PrismaSimulatorLock(getPrismaClient());
-    simulatorService = new SimulatorService(simRepo, simLock);
+    const outboxRepo =
+      options.outboxRepository ??
+      (env.DATABASE_URL && !options.simulatorRepository
+        ? new PrismaOutboxRepository(getPrismaClient())
+        : null);
+
+    if (outboxRepo) {
+      outboxPublisher = new OutboxPublisher(outboxRepo, eventBus, {
+        metrics: realtimeMetrics,
+        pollIntervalMs: options.outboxPollIntervalMs ?? 250,
+      });
+    }
+
+    simulatorService = new SimulatorService(simulatorRepository, simLock, undefined, () => {
+      // Trigger immediate post-commit outbox flush for low broadcast latency.
+      if (outboxPublisher) {
+        void outboxPublisher.flush();
+      }
+    });
     simulatorScheduler = new SimulatorScheduler(simulatorService);
 
     app.use(
@@ -133,7 +188,15 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
   app.use(notFoundHandler);
   app.use(errorHandler);
 
-  return { app, simulatorService, simulatorScheduler };
+  return {
+    app,
+    simulatorRepository,
+    simulatorService,
+    simulatorScheduler,
+    outboxPublisher,
+    eventBus,
+    realtimeMetrics,
+  };
 }
 
 export function createApp(env: ApiEnv, options: CreateAppOptions = {}): Express {

@@ -1,0 +1,120 @@
+import type { OutboxRepository } from './outbox.repository.js';
+import { calculateBackoffDelayMs, type RealtimeEventBus } from './realtime.bus.js';
+import type { RealtimeMetrics } from './realtime.metrics.js';
+
+export interface OutboxPublisherOptions {
+  readonly batchSize?: number;
+  readonly pollIntervalMs?: number;
+  readonly maxAttempts?: number;
+  readonly metrics?: RealtimeMetrics;
+}
+
+/**
+ * Drains committed PostgreSQL outbox events and publishes them to the event bus.
+ * Guarantees post-commit publishing, backoff retries, and crash recovery.
+ */
+export class OutboxPublisher {
+  private readonly batchSize: number;
+  private readonly pollIntervalMs: number;
+  private readonly maxAttempts: number;
+  private readonly metrics: RealtimeMetrics | undefined;
+  private timer: NodeJS.Timeout | null = null;
+  private draining = false;
+  private needsReflush = false;
+  private activeDrain: Promise<{ readonly published: number; readonly retried: number }> | null =
+    null;
+
+  constructor(
+    private readonly outbox: OutboxRepository,
+    private readonly bus: RealtimeEventBus,
+    options: OutboxPublisherOptions = {},
+  ) {
+    this.batchSize = options.batchSize ?? 50;
+    this.pollIntervalMs = options.pollIntervalMs ?? 250;
+    this.maxAttempts = options.maxAttempts ?? 12;
+    this.metrics = options.metrics;
+  }
+
+  start(): void {
+    if (this.timer) return;
+    this.timer = setInterval(() => {
+      void this.flush();
+    }, this.pollIntervalMs);
+    this.timer.unref?.();
+    void this.flush();
+  }
+
+  stop(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  async flush(): Promise<{ readonly published: number; readonly retried: number }> {
+    if (this.draining && this.activeDrain) {
+      // Queue one follow-up pass so concurrent post-commit triggers are never dropped.
+      this.needsReflush = true;
+      return this.activeDrain;
+    }
+
+    this.draining = true;
+    const run = async (): Promise<{ readonly published: number; readonly retried: number }> => {
+      let published = 0;
+      let retried = 0;
+
+      try {
+        do {
+          this.needsReflush = false;
+          const pending = await this.outbox.fetchPending(this.batchSize);
+
+          for (const record of pending) {
+            try {
+              await this.bus.publishBall(record.matchId, record.payload);
+              await this.outbox.markPublished(record.id);
+              published += 1;
+              if (this.metrics) {
+                this.metrics.eventsPublished += 1;
+              }
+            } catch (error) {
+              const message = error instanceof Error ? error.message : 'Publish failure';
+              const nextAttempts = record.attempts + 1;
+              if (nextAttempts >= this.maxAttempts) {
+                await this.outbox.markFailed(record.id, nextAttempts, message);
+              } else {
+                const delayMs = calculateBackoffDelayMs(nextAttempts, {
+                  baseMs: 500,
+                  maxMs: 30_000,
+                });
+                await this.outbox.scheduleRetry(
+                  record.id,
+                  nextAttempts,
+                  new Date(Date.now() + delayMs),
+                  message,
+                );
+              }
+              retried += 1;
+            }
+          }
+
+          if (this.metrics) {
+            this.metrics.outboxPendingCount = await this.outbox.countPending();
+          }
+        } while (this.needsReflush);
+      } catch (error) {
+        console.warn(
+          '[outbox-publisher] Flush cycle error:',
+          error instanceof Error ? error.message : 'Unknown error',
+        );
+      } finally {
+        this.draining = false;
+        this.activeDrain = null;
+      }
+
+      return { published, retried };
+    };
+
+    this.activeDrain = run();
+    return this.activeDrain;
+  }
+}

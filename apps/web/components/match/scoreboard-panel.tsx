@@ -1,19 +1,26 @@
-import type { ConnectionState, MockMatchCentreData } from '@/data/mock/types';
+import type { MockMatchCentreData, StreamConnectionState } from '@/data/mock/types';
 import { Card, StatusBadge, TeamBadge } from '@/components/ui';
 import { CONNECTION_META, ConnectionStatusBadge } from './connection-indicator';
 
 export interface ScoreboardPanelProps {
   readonly data: MockMatchCentreData;
-  readonly connectionState: ConnectionState;
+  readonly connectionState: StreamConnectionState;
+  readonly isLiveData?: boolean;
+  readonly lastSeq?: number;
 }
 
-export function ScoreboardPanel({ data, connectionState }: ScoreboardPanelProps) {
+export function ScoreboardPanel({
+  data,
+  connectionState,
+  isLiveData = false,
+  lastSeq,
+}: ScoreboardPanelProps) {
   const { battingScore, firstInningsScore, homeVisual, awayVisual, partnership, inningsLabel } =
     data;
-  const targetProgress = Math.min(
-    100,
-    Math.round((battingScore.runs / battingScore.targetRuns) * 100),
-  );
+  const hasTarget = battingScore.targetRuns > 0;
+  const targetProgress = hasTarget
+    ? Math.min(100, Math.round((battingScore.runs / battingScore.targetRuns) * 100))
+    : 0;
 
   return (
     <Card tone="elevated" className="overflow-hidden">
@@ -21,8 +28,15 @@ export function ScoreboardPanel({ data, connectionState }: ScoreboardPanelProps)
         <div className="flex flex-wrap items-center gap-2">
           <ConnectionStatusBadge state={connectionState} />
           <span className="text-xs font-medium text-ink-secondary">{inningsLabel}</span>
+          {isLiveData && typeof lastSeq === 'number' ? (
+            <span className="font-mono text-[11px] text-ink-muted tabular-nums">
+              seq #{lastSeq}
+            </span>
+          ) : null}
         </div>
-        <StatusBadge tone="demo">Demo Scoreboard</StatusBadge>
+        <StatusBadge tone={isLiveData ? 'live' : 'demo'}>
+          {isLiveData ? 'Persisted Feed' : 'Offline Preview Fixture'}
+        </StatusBadge>
       </div>
 
       <div className="space-y-5 p-5 sm:p-6">
@@ -39,8 +53,10 @@ export function ScoreboardPanel({ data, connectionState }: ScoreboardPanelProps)
                   {homeVisual.name}
                 </p>
                 <p className="text-xs text-ink-muted">
-                  vs {awayVisual.name} · {firstInningsScore.teamShortName} {firstInningsScore.runs}/
-                  {firstInningsScore.wickets} ({firstInningsScore.overs})
+                  vs {awayVisual.name}
+                  {firstInningsScore.runs > 0 || firstInningsScore.overs !== '0.0'
+                    ? ` · ${firstInningsScore.teamShortName} ${firstInningsScore.runs}/${firstInningsScore.wickets} (${firstInningsScore.overs})`
+                    : ''}
                 </p>
               </div>
             </div>
@@ -69,7 +85,7 @@ export function ScoreboardPanel({ data, connectionState }: ScoreboardPanelProps)
                 REQ
               </dt>
               <dd className="mt-0.5 font-mono text-lg font-bold text-accent tabular-nums">
-                {battingScore.requiredRunRate}
+                {hasTarget ? battingScore.requiredRunRate : '—'}
               </dd>
             </div>
             <div className="rounded-lg border border-line bg-canvas/60 px-3.5 py-2.5">
@@ -77,7 +93,7 @@ export function ScoreboardPanel({ data, connectionState }: ScoreboardPanelProps)
                 Target
               </dt>
               <dd className="mt-0.5 font-mono text-lg font-bold text-ink-primary tabular-nums">
-                {battingScore.targetRuns}
+                {hasTarget ? battingScore.targetRuns : '—'}
               </dd>
             </div>
             <div className="rounded-lg border border-line bg-canvas/60 px-3.5 py-2.5">
@@ -91,29 +107,33 @@ export function ScoreboardPanel({ data, connectionState }: ScoreboardPanelProps)
           </dl>
         </div>
 
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-semibold text-accent">{battingScore.equation}</span>
-            <span className="font-mono text-ink-muted tabular-nums">
-              {targetProgress}% of target reached
-            </span>
-          </div>
-          <div
-            role="progressbar"
-            aria-valuenow={targetProgress}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-label="Target chase progress"
-            className="h-2 w-full overflow-hidden rounded-full bg-canvas"
-          >
+        {hasTarget ? (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-accent">{battingScore.equation}</span>
+              <span className="font-mono text-ink-muted tabular-nums">
+                {targetProgress}% of target reached
+              </span>
+            </div>
             <div
-              className="h-full rounded-full bg-accent transition-all duration-300"
-              style={{ width: `${targetProgress}%` }}
-            />
+              role="progressbar"
+              aria-valuenow={targetProgress}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="Target chase progress"
+              className="h-2 w-full overflow-hidden rounded-full bg-canvas"
+            >
+              <div
+                className="h-full rounded-full bg-accent transition-all duration-300"
+                style={{ width: `${targetProgress}%` }}
+              />
+            </div>
           </div>
-        </div>
+        ) : (
+          <p className="text-xs font-medium text-ink-secondary">{battingScore.equation}</p>
+        )}
 
-        {connectionState !== 'live' ? (
+        {connectionState !== 'connected' ? (
           <p className="rounded-lg border border-line-strong bg-canvas/60 px-3.5 py-2 text-xs text-ink-secondary">
             {CONNECTION_META[connectionState].description}
           </p>

@@ -7,6 +7,8 @@ import type {
 } from '@krikbuzz/shared';
 
 export type ConnectionState = 'live' | 'connecting' | 'reconnecting' | 'offline';
+export type StreamConnectionState =
+  'connecting' | 'connected' | 'reconnecting' | 'disconnected' | 'recovering';
 
 export interface MockTeamVisual {
   readonly id: string;

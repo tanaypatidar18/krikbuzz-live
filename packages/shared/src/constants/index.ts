@@ -59,6 +59,7 @@ export const API_ROUTES = {
   health: '/health',
   apiHealth: '/api/health',
   apiHealthDb: '/api/health/db',
+  apiHealthRealtime: '/api/health/realtime',
   apiV1Health: '/api/v1/health',
   auth: {
     signup: '/api/auth/signup',

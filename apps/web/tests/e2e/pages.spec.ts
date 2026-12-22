@@ -15,8 +15,8 @@ test.describe('Core page rendering and UI states', () => {
     await expect(page.getByRole('heading', { name: 'Bowling' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'AI Commentary' })).toBeVisible();
 
-    await page.getByRole('button', { name: 'offline', exact: true }).click();
-    await expect(page.getByText(/showing last cached scorecard snapshot/i)).toBeVisible();
+    await expect(page.getByText(/Disconnected|Connecting|Reconnecting/i).first()).toBeVisible();
+    await expect(page.getByText(/Offline Preview Fixture/i)).toBeVisible();
   });
 
   test('predictions page renders buckets and lock/reset preview', async ({ page }) => {

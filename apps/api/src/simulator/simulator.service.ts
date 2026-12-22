@@ -18,6 +18,8 @@ export class SimulatorService {
     private readonly repo: SimulatorRepository,
     private readonly lock: SimulatorLock,
     private readonly ownerId: string = createLockOwnerId('sim'),
+    private readonly onDeliveryCommitted?:
+      ((deliveries: readonly StoredBallRecord[]) => void) | undefined,
   ) {}
 
   async ensureDemoMatch(): Promise<ReconstructedMatchScoreboard> {
@@ -101,6 +103,7 @@ export class SimulatorService {
         });
         if (result.newBall) {
           deliveries.push(result.newBall);
+          this.onDeliveryCommitted?.([result.newBall]);
         }
         lastTransition = result.transition;
         lastBoard = reconstructMatchScoreboard(result.match, result.innings, result.balls);

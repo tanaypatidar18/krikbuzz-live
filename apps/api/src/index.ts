@@ -1,7 +1,8 @@
 import { createServer } from 'node:http';
 import { createAppBundle } from './app.js';
-import { getEnv } from './config/env.js';
+import { getAllowedOrigins, getEnv } from './config/env.js';
 import { disconnectPrisma } from './db/prisma.js';
+import { WebSocketHub } from './websocket/ws.hub.js';
 
 function bootstrap(): void {
   const env = getEnv();
@@ -10,20 +11,41 @@ function bootstrap(): void {
     throw new Error('JWT_SECRET is required when NODE_ENV=production.');
   }
 
-  const { app, simulatorService, simulatorScheduler } = createAppBundle(env);
+  const {
+    app,
+    simulatorRepository,
+    simulatorService,
+    simulatorScheduler,
+    outboxPublisher,
+    eventBus,
+    realtimeMetrics,
+  } = createAppBundle(env);
 
-  // Use an explicit http.Server so Phase 5 can attach the WebSocket upgrade
-  // handler to the same port without refactoring bootstrap.
+  // Explicit http.Server hosts both Express REST routes and the `/ws` WebSocket hub
+  // on the same port. Deploy this service on a persistent Node.js host (not Vercel serverless).
   const server = createServer(app);
+  const wsHub = simulatorRepository
+    ? new WebSocketHub({
+        server,
+        simulatorRepository,
+        bus: eventBus,
+        metrics: realtimeMetrics,
+        allowedOrigins: getAllowedOrigins(env),
+      })
+    : null;
 
   server.listen(env.API_PORT, () => {
     console.info(
-      `[krikbuzz-api] Listening on http://localhost:${env.API_PORT} (env: ${env.NODE_ENV})`,
+      `[krikbuzz-api] Listening on http://localhost:${env.API_PORT} (env: ${env.NODE_ENV}, bus: ${eventBus.kind})`,
     );
     if (!env.JWT_SECRET) {
       console.warn(
         '[krikbuzz-api] JWT_SECRET is not set — auth routes are disabled in this local instance.',
       );
+    }
+
+    if (outboxPublisher) {
+      outboxPublisher.start();
     }
 
     // Idempotently ensure the `demo` match exists when PostgreSQL is configured.
@@ -40,17 +62,29 @@ function bootstrap(): void {
   });
 
   const shutdown = (signal: NodeJS.Signals): void => {
-    console.info(`[krikbuzz-api] Received ${signal}. Stopping scheduler & closing server...`);
+    console.info(
+      `[krikbuzz-api] Received ${signal}. Stopping scheduler, outbox, WS hub & server...`,
+    );
     simulatorScheduler?.stopAll();
-    server.close((error) => {
-      if (error) {
-        console.error('[krikbuzz-api] Error during HTTP shutdown:', error);
-        process.exitCode = 1;
+    outboxPublisher?.stop();
+
+    void (async () => {
+      if (wsHub) {
+        await wsHub.close();
       }
-      void disconnectPrisma().finally(() => {
-        process.exit();
+      await eventBus.close();
+      await new Promise<void>((resolve) => {
+        server.close((error) => {
+          if (error) {
+            console.error('[krikbuzz-api] Error during HTTP shutdown:', error);
+            process.exitCode = 1;
+          }
+          resolve();
+        });
       });
-    });
+      await disconnectPrisma();
+      process.exit();
+    })();
   };
 
   process.on('SIGINT', shutdown);

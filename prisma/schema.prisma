@@ -66,6 +66,12 @@ enum ExtraType {
   leg_bye
 }
 
+enum OutboxStatus {
+  pending
+  published
+  failed
+}
+
 enum CommentaryStatus {
   pending
   ready
@@ -113,6 +119,7 @@ model Match {
   predictions   Prediction[]
   chatMessages  ChatMessage[]
   simulatorLock SimulatorLock?
+  outboxEvents  OutboxEvent[]
 
   @@index([status, createdAt])
   @@map("matches")
@@ -224,4 +231,26 @@ model SimulatorLock {
 
   @@index([expiresAt])
   @@map("simulator_locks")
+}
+
+// Transactional outbox for reliable post-commit event publishing to Redis Pub/Sub.
+// PostgreSQL remains the durable source of truth; Redis is only the fan-out bus.
+model OutboxEvent {
+  id            String       @id @default(uuid()) @db.Uuid
+  matchId       String       @map("match_id") @db.Uuid
+  seq           Int
+  eventType     String       @map("event_type") @db.VarChar(40)
+  payload       Json
+  status        OutboxStatus @default(pending)
+  attempts      Int          @default(0)
+  lastError     String?      @map("last_error") @db.Text
+  nextAttemptAt DateTime     @default(now()) @map("next_attempt_at")
+  publishedAt   DateTime?    @map("published_at")
+  createdAt     DateTime     @default(now()) @map("created_at")
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@unique([matchId, eventType, seq])
+  @@index([status, nextAttemptAt, seq])
+  @@map("outbox_events")
 }

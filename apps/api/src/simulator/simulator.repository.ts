@@ -1,4 +1,5 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
+import { toBallBroadcastEvent } from '../realtime/realtime.bus.js';
 import {
   DEMO_AWAY_TEAM,
   DEMO_HOME_TEAM,
@@ -149,6 +150,7 @@ export class PrismaSimulatorRepository implements SimulatorRepository {
 
   async resetMatch(matchId: string): Promise<StoredMatchRecord> {
     return this.prisma.$transaction(async (tx) => {
+      await tx.outboxEvent.deleteMany({ where: { matchId } });
       await tx.ball.deleteMany({ where: { matchId } });
       await tx.innings.updateMany({
         where: { matchId },
@@ -221,6 +223,22 @@ export class PrismaSimulatorRepository implements SimulatorRepository {
             nonStriker: draft.nonStriker,
             dismissedBatter: draft.dismissedBatter,
             bowler: draft.bowler,
+          },
+        });
+
+        // Transactional outbox: persist the broadcast event inside the exact same
+        // database transaction as the delivery so uncommitted events are never published.
+        const outboxPayload = toBallBroadcastEvent(mapBall(createdBall), {
+          inningsNumber: draft.inningsNumber,
+          matchSlug: match.slug,
+        });
+        await tx.outboxEvent.create({
+          data: {
+            matchId: match.id,
+            seq: createdBall.seq,
+            eventType: 'ball',
+            payload: outboxPayload as Prisma.InputJsonValue,
+            status: 'pending',
           },
         });
 

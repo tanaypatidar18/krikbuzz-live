@@ -1,4 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import type { BallBroadcastEvent } from '@krikbuzz/shared';
+import type {
+  OutboxRepository,
+  PendingOutboxRecord,
+} from '../../src/realtime/outbox.repository.js';
+import { toBallBroadcastEvent } from '../../src/realtime/realtime.bus.js';
 import {
   DEMO_AWAY_TEAM,
   DEMO_HOME_TEAM,
@@ -45,10 +51,108 @@ export class InMemorySimulatorLock implements SimulatorLock {
   }
 }
 
+interface StoredOutboxRow {
+  id: string;
+  matchId: string;
+  seq: number;
+  eventType: string;
+  payload: BallBroadcastEvent;
+  status: 'pending' | 'published' | 'failed';
+  attempts: number;
+  lastError: string | null;
+  nextAttemptAt: Date;
+  publishedAt: Date | null;
+}
+
+export class InMemoryOutboxRepository implements OutboxRepository {
+  public readonly rows: StoredOutboxRow[] = [];
+
+  enqueue(matchId: string, seq: number, eventType: string, payload: BallBroadcastEvent): void {
+    const exists = this.rows.some(
+      (r) => r.matchId === matchId && r.eventType === eventType && r.seq === seq,
+    );
+    if (exists) return;
+    this.rows.push({
+      id: randomUUID(),
+      matchId,
+      seq,
+      eventType,
+      payload,
+      status: 'pending',
+      attempts: 0,
+      lastError: null,
+      nextAttemptAt: new Date(0),
+      publishedAt: null,
+    });
+  }
+
+  deleteByMatch(matchId: string): void {
+    for (let i = this.rows.length - 1; i >= 0; i -= 1) {
+      if (this.rows[i]?.matchId === matchId) {
+        this.rows.splice(i, 1);
+      }
+    }
+  }
+
+  async fetchPending(limit: number): Promise<PendingOutboxRecord[]> {
+    const now = Date.now();
+    return this.rows
+      .filter((r) => r.status === 'pending' && r.nextAttemptAt.getTime() <= now)
+      .sort((a, b) => a.matchId.localeCompare(b.matchId) || a.seq - b.seq)
+      .slice(0, limit)
+      .map((r) => ({
+        id: r.id,
+        matchId: r.matchId,
+        seq: r.seq,
+        eventType: r.eventType,
+        payload: r.payload,
+        attempts: r.attempts,
+      }));
+  }
+
+  async countPending(): Promise<number> {
+    return this.rows.filter((r) => r.status === 'pending').length;
+  }
+
+  async markPublished(id: string): Promise<void> {
+    const row = this.rows.find((r) => r.id === id);
+    if (row) {
+      row.status = 'published';
+      row.publishedAt = new Date();
+      row.lastError = null;
+    }
+  }
+
+  async scheduleRetry(
+    id: string,
+    attempts: number,
+    nextAttemptAt: Date,
+    errorMessage: string,
+  ): Promise<void> {
+    const row = this.rows.find((r) => r.id === id);
+    if (row) {
+      row.attempts = attempts;
+      row.nextAttemptAt = nextAttemptAt;
+      row.lastError = errorMessage;
+    }
+  }
+
+  async markFailed(id: string, attempts: number, errorMessage: string): Promise<void> {
+    const row = this.rows.find((r) => r.id === id);
+    if (row) {
+      row.status = 'failed';
+      row.attempts = attempts;
+      row.lastError = errorMessage;
+    }
+  }
+}
+
 export class InMemorySimulatorRepository implements SimulatorRepository {
   private readonly matches = new Map<string, StoredMatchRecord>();
   private readonly innings = new Map<string, StoredInningsRecord[]>();
   private readonly balls = new Map<string, StoredBallRecord[]>();
+
+  constructor(private readonly outbox?: InMemoryOutboxRepository) {}
 
   async createMatch(overrides: Partial<StoredMatchRecord> = {}): Promise<StoredMatchRecord> {
     const now = new Date();
@@ -132,6 +236,7 @@ export class InMemorySimulatorRepository implements SimulatorRepository {
   async resetMatch(matchId: string): Promise<StoredMatchRecord> {
     const match = this.matches.get(matchId);
     if (!match) throw new Error('Match not found');
+    this.outbox?.deleteByMatch(matchId);
     this.balls.set(matchId, []);
     this.innings.set(
       matchId,
@@ -228,6 +333,18 @@ export class InMemorySimulatorRepository implements SimulatorRepository {
     this.balls.set(match.id, allBalls);
     this.innings.set(match.id, nextInnings);
     this.matches.set(match.id, nextMatch);
+
+    if (this.outbox) {
+      this.outbox.enqueue(
+        match.id,
+        newBall.seq,
+        'ball',
+        toBallBroadcastEvent(newBall, {
+          inningsNumber: draft.inningsNumber,
+          matchSlug: match.slug,
+        }),
+      );
+    }
 
     return {
       match: nextMatch,
