@@ -3,6 +3,7 @@ import { ballBroadcastEventSchema, type BallBroadcastEvent } from '@krikbuzz/sha
 import { OutboxPublisher } from '../src/realtime/outbox.publisher.js';
 import {
   calculateBackoffDelayMs,
+  deriveAggregateRedisStatus,
   isConfiguredRedisUrl,
   toBallBroadcastEvent,
   type RealtimeEventBus,
@@ -171,6 +172,18 @@ describe('Phase 5 — Realtime unit tests', () => {
     expect(computePercentile(values, 50)).toBe(50);
     expect(computePercentile(values, 95)).toBe(100);
     expect(computePercentile(values, 99)).toBe(100);
+  });
+
+  it('derives aggregate redisStatus accurately from publisher and subscriber states', () => {
+    expect(deriveAggregateRedisStatus('ready', 'ready')).toBe('ready');
+    expect(deriveAggregateRedisStatus('ready', 'connecting')).toBe('connecting');
+    expect(deriveAggregateRedisStatus('connecting', 'ready')).toBe('connecting');
+    expect(deriveAggregateRedisStatus('ready', 'reconnecting')).toBe('reconnecting');
+    expect(deriveAggregateRedisStatus('reconnecting', 'ready')).toBe('reconnecting');
+    expect(deriveAggregateRedisStatus('ready', 'error')).toBe('error');
+    expect(deriveAggregateRedisStatus('error', 'ready')).toBe('error');
+    expect(deriveAggregateRedisStatus('reconnecting', 'error')).toBe('error');
+    expect(deriveAggregateRedisStatus('disabled', 'disabled')).toBe('disabled');
   });
 
   it('retries failed outbox rows and marks failed after maxAttempts', async () => {

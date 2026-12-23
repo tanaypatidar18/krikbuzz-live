@@ -112,6 +112,29 @@ export class InMemoryEventBus implements RealtimeEventBus {
 }
 
 /**
+ * Aggregate Redis Pub/Sub health status derived from BOTH publisher and subscriber clients.
+ * Aggregate status is `'ready'` ONLY when both clients are `'ready'`.
+ */
+export function deriveAggregateRedisStatus(
+  publisherStatus: RedisConnectionStatus,
+  subscriberStatus: RedisConnectionStatus,
+): RedisConnectionStatus {
+  if (publisherStatus === 'error' || subscriberStatus === 'error') {
+    return 'error';
+  }
+  if (publisherStatus === 'reconnecting' || subscriberStatus === 'reconnecting') {
+    return 'reconnecting';
+  }
+  if (publisherStatus === 'ready' && subscriberStatus === 'ready') {
+    return 'ready';
+  }
+  if (publisherStatus === 'disabled' && subscriberStatus === 'disabled') {
+    return 'disabled';
+  }
+  return 'connecting';
+}
+
+/**
  * Production Redis Pub/Sub bus with SEPARATE publisher and subscriber TCP clients.
  * Reconnects with exponential backoff + jitter and validates every inbound message.
  *
@@ -125,34 +148,43 @@ export class RedisEventBus implements RealtimeEventBus {
   private readonly handlersByChannel = new Map<string, Set<BallEventHandler>>();
   private readonly subscribedChannels = new Set<string>();
   private closing = false;
+  private _publisherStatus: RedisConnectionStatus = 'connecting';
+  private _subscriberStatus: RedisConnectionStatus = 'connecting';
   private _status: RedisConnectionStatus = 'connecting';
 
   constructor(
     redisUrl: string,
     private readonly metrics?: RealtimeMetrics,
   ) {
-    const commonOptions = {
+    const createClientOptions = (role: 'publisher' | 'subscriber') => ({
       lazyConnect: true,
       maxRetriesPerRequest: 1,
       enableReadyCheck: true,
       retryStrategy: (times: number) => {
         if (this.closing) return null;
-        this.setStatus('reconnecting');
+        this.setClientStatus(role, 'reconnecting');
         if (this.metrics) this.metrics.reconnectCount += 1;
         return calculateBackoffDelayMs(times - 1);
       },
-    };
+    });
 
-    this.publisher = new Redis(redisUrl, commonOptions);
-    this.subscriber = new Redis(redisUrl, commonOptions);
+    this.publisher = new Redis(redisUrl, createClientOptions('publisher'));
+    this.subscriber = new Redis(redisUrl, createClientOptions('subscriber'));
+    this.syncStatus();
 
-    this.publisher.on('ready', () => this.setStatus('ready'));
+    this.publisher.on('ready', () => this.setClientStatus('publisher', 'ready'));
+    this.publisher.on('reconnecting', () => {
+      if (!this.closing) this.setClientStatus('publisher', 'reconnecting');
+    });
+    this.publisher.on('close', () => {
+      if (!this.closing) this.setClientStatus('publisher', 'reconnecting');
+    });
     this.publisher.on('error', () => {
-      if (!this.closing) this.setStatus('error');
+      if (!this.closing) this.setClientStatus('publisher', 'error');
     });
 
     this.subscriber.on('ready', () => {
-      this.setStatus('ready');
+      this.setClientStatus('subscriber', 'ready');
       // Re-subscribe channels after Redis reconnects.
       for (const channel of this.handlersByChannel.keys()) {
         void this.subscriber.subscribe(channel).catch(() => {
@@ -160,8 +192,14 @@ export class RedisEventBus implements RealtimeEventBus {
         });
       }
     });
+    this.subscriber.on('reconnecting', () => {
+      if (!this.closing) this.setClientStatus('subscriber', 'reconnecting');
+    });
+    this.subscriber.on('close', () => {
+      if (!this.closing) this.setClientStatus('subscriber', 'reconnecting');
+    });
     this.subscriber.on('error', () => {
-      if (!this.closing) this.setStatus('error');
+      if (!this.closing) this.setClientStatus('subscriber', 'error');
     });
 
     this.subscriber.on('message', (channel: string, rawMessage: string) => {
@@ -189,10 +227,10 @@ export class RedisEventBus implements RealtimeEventBus {
 
     // Connect asynchronously so API startup is never blocked if Redis is temporarily down.
     void this.publisher.connect().catch(() => {
-      if (!this.closing) this.setStatus('reconnecting');
+      if (!this.closing) this.setClientStatus('publisher', 'reconnecting');
     });
     void this.subscriber.connect().catch(() => {
-      if (!this.closing) this.setStatus('reconnecting');
+      if (!this.closing) this.setClientStatus('subscriber', 'reconnecting');
     });
   }
 
@@ -200,10 +238,29 @@ export class RedisEventBus implements RealtimeEventBus {
     return this._status;
   }
 
-  private setStatus(status: RedisConnectionStatus): void {
-    this._status = status;
+  get publisherStatus(): RedisConnectionStatus {
+    return this._publisherStatus;
+  }
+
+  get subscriberStatus(): RedisConnectionStatus {
+    return this._subscriberStatus;
+  }
+
+  private setClientStatus(role: 'publisher' | 'subscriber', status: RedisConnectionStatus): void {
+    if (role === 'publisher') {
+      this._publisherStatus = status;
+    } else {
+      this._subscriberStatus = status;
+    }
+    this.syncStatus();
+  }
+
+  private syncStatus(): void {
+    this._status = deriveAggregateRedisStatus(this._publisherStatus, this._subscriberStatus);
     if (this.metrics) {
-      this.metrics.redisStatus = status;
+      this.metrics.redisStatus = this._status;
+      this.metrics.redisPublisherStatus = this._publisherStatus;
+      this.metrics.redisSubscriberStatus = this._subscriberStatus;
     }
   }
 

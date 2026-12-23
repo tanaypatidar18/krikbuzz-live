@@ -14,6 +14,8 @@ export interface RealtimeMetricsSnapshot {
   readonly eventsReceived: number;
   readonly outboxPendingCount: number;
   readonly redisStatus: RedisConnectionStatus;
+  readonly redisPublisherStatus?: RedisConnectionStatus;
+  readonly redisSubscriberStatus?: RedisConnectionStatus;
   readonly replayCount: number;
   readonly lastReplayDurationMs: number;
   readonly reconnectCount: number;
@@ -38,6 +40,8 @@ export class RealtimeMetrics {
   public eventsReceived = 0;
   public outboxPendingCount = 0;
   public redisStatus: RedisConnectionStatus = 'disabled';
+  public redisPublisherStatus: RedisConnectionStatus | undefined;
+  public redisSubscriberStatus: RedisConnectionStatus | undefined;
   public replayCount = 0;
   public lastReplayDurationMs = 0;
   public reconnectCount = 0;
@@ -85,6 +89,12 @@ export class RealtimeMetrics {
       eventsReceived: this.eventsReceived,
       outboxPendingCount: this.outboxPendingCount,
       redisStatus: this.redisStatus,
+      ...(this.redisPublisherStatus !== undefined
+        ? { redisPublisherStatus: this.redisPublisherStatus }
+        : {}),
+      ...(this.redisSubscriberStatus !== undefined
+        ? { redisSubscriberStatus: this.redisSubscriberStatus }
+        : {}),
       replayCount: this.replayCount,
       lastReplayDurationMs: Math.round(this.lastReplayDurationMs * 100) / 100,
       reconnectCount: this.reconnectCount,
