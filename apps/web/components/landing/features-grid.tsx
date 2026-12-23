@@ -25,7 +25,7 @@ const PLATFORM_FEATURES = [
       'Context-aware commentary cards positioned alongside every key boundary, wicket, and death over.',
     href: '/match/demo',
     icon: Sparkles,
-    tag: 'Phase 8 Gemini',
+    tag: 'Gemini AI',
   },
   {
     title: 'Match predictions',
@@ -46,7 +46,7 @@ const PLATFORM_FEATURES = [
   {
     title: 'Ask the Match',
     description:
-      'Natural-language match Q&A with prompt chips and a reserved microphone trigger for voice queries.',
+      'Natural-language match Q&A with prompt chips and voice-enabled microphone input for spoken queries.',
     href: '/ask',
     icon: Mic,
     tag: 'AI + Voice',
@@ -94,7 +94,7 @@ export function FeaturesGrid() {
                     </div>
                   </div>
                   <span className="mt-5 inline-flex items-center gap-1 text-xs font-semibold text-ink-muted transition-colors group-hover:text-accent">
-                    Preview screen
+                    Open screen
                     <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
                   </span>
                 </Card>

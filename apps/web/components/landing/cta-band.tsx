@@ -13,7 +13,7 @@ export function CtaBand() {
             Experience the broadcast match centre now
           </h2>
           <p className="text-sm leading-relaxed text-ink-secondary sm:text-base">
-            Explore the full Phase 2 Stadium Dark interface across Match Centre, Predictions,
+            Explore the full Stadium Dark interface across Live Matches, Predictions,
             Leaderboard, Fan Zone, and Ask the Match.
           </p>
         </div>

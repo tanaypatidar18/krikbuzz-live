@@ -256,7 +256,7 @@ export function LiveMatchesHub() {
           <div
             role="tablist"
             aria-label="Match status"
-            className="inline-flex rounded-lg border border-line bg-surface p-1"
+            className="inline-flex flex-wrap rounded-lg border border-line bg-surface p-1"
           >
             {(
               [
@@ -275,7 +275,7 @@ export function LiveMatchesHub() {
                   aria-selected={active}
                   onClick={() => setTab(item.id)}
                   className={cn(
-                    'inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors',
+                    'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors sm:px-3.5',
                     active
                       ? 'bg-accent text-accent-ink'
                       : 'text-ink-secondary hover:text-ink-primary',
