@@ -310,7 +310,20 @@ export class WebSocketHub {
     }
   }
 
+  private pruneIpRateLimitCache(): void {
+    const cutoff = Date.now() - 60_000;
+    for (const [ip, hits] of this.upgradeHitsByIp.entries()) {
+      const recent = hits.filter((ts) => ts > cutoff);
+      if (recent.length === 0) {
+        this.upgradeHitsByIp.delete(ip);
+      } else {
+        this.upgradeHitsByIp.set(ip, recent);
+      }
+    }
+  }
+
   private runHeartbeat(): void {
+    this.pruneIpRateLimitCache();
     for (const room of this.rooms.values()) {
       for (const session of room) {
         if (!session.isAlive) {

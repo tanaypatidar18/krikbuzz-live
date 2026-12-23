@@ -1,183 +1,115 @@
 # Krikbuzz Live
 
-A mobile-first, real-time live cricket match centre built with Next.js, Node.js, TypeScript, PostgreSQL, Prisma, WebSockets, Redis Pub/Sub, and Google Gemini AI.
+A mobile-first, real-time live cricket match centre built with Next.js, Node.js, TypeScript, PostgreSQL, Prisma, WebSockets, Redis Pub/Sub, Google Gemini AI, Web Push, PWA offline support, and browser Voice Ask.
 
 ## Current Implementation Status
 
-> **Phase 3 — Database & Authentication System (Complete)**  
-> Phases 1 (Foundation & Architecture), 2 (Stadium Dark Frontend UI), and 3 (Prisma PostgreSQL schema/migration/seed, JWT + bcryptjs auth, rate limiting, RBAC, `/api/users/me`, frontend Login/Signup integration) are implemented. Match simulator, WebSockets, Redis Pub/Sub, predictions engine, fan chat backend, Gemini AI, push notifications, PWA, and voice features belong to later phases.
+> **Phases 1–9 Implemented · Phase 10 Final QA Complete (Not Deployed)**  
+> All core platform features, bonus features, durable multi-instance push deduplication, live PostgreSQL 17 integration tests, and clean fresh-database bootstrap have been implemented and audited locally. **Deployment is intentionally deferred.**
 
-See also:
+### Feature & Documentation Map
 
-- [docs/database.md](docs/database.md) — Schema, migrations, seed, pooling
-- [docs/authentication.md](docs/authentication.md) — JWT, bcrypt, cookies, RBAC, rate limits
-- [docs/api.md](docs/api.md) — Health, auth, profile, and admin status endpoints
+- **Architecture & Roadmap:** [docs/architecture.md](docs/architecture.md) · [docs/implementation-roadmap.md](docs/implementation-roadmap.md)
+- **Database & Auth (Phase 3):** [docs/database.md](docs/database.md) · [docs/authentication.md](docs/authentication.md) · [docs/api.md](docs/api.md)
+- **Cricket Simulator & Scoring Engine (Phase 4):** [docs/simulator.md](docs/simulator.md)
+- **WebSockets, Outbox & Redis Pub/Sub (Phase 5):** [docs/realtime-architecture.md](docs/realtime-architecture.md)
+- **Predictions & Leaderboard (Phase 6):** [docs/predictions-and-leaderboard.md](docs/predictions-and-leaderboard.md)
+- **Fan Chat & Gemini Moderation (Phase 7):** [docs/fan-chat.md](docs/fan-chat.md)
+- **Gemini AI Commentary, Ask & Summaries (Phase 8):** [docs/ai-features.md](docs/ai-features.md)
+- **Wicket Push, PWA Offline Scorecard & Voice Ask (Phase 9):** [docs/phase9-bonus-features.md](docs/phase9-bonus-features.md)
 
-## Planned Features
+## Implemented Features
 
-- Live scoreboard and ball-by-ball match updates.
-- User authentication with JWT, secure password hashing, and role-based access (`fan`, `admin`).
-- Continuous cricket match simulator with admin controls (start, pause, step, reset).
-- Real-time bidirectional communication via WebSockets scaled with Redis Pub/Sub.
-- Over-level run predictions (`0-5`, `6-10`, `11+`) and live leaderboard.
-- Fan chat with AI-assisted moderation.
-- Google Gemini-powered AI commentary and **Ask the Match** Q&A.
-- Web Push notifications for wickets.
-- PWA offline scorecard support.
-- Voice-powered Ask the Match.
+- **Stadium Dark Frontend (`apps/web`):** Landing page (`/`), Live Match Centre (`/match/demo`), Predictions (`/predictions`), Leaderboard (`/leaderboard`), Fan Zone (`/fan-zone`), Ask the Match (`/ask`), Login (`/login`), and Signup (`/signup`).
+- **Database & Auth (`apps/api` + `prisma/`):** PostgreSQL + Prisma (8 migrations, 13 `public` tables with default-deny RLS), JWT + bcryptjs auth, `httpOnly` `SameSite=Lax` cookies, Bearer-token support, `fan`/`admin` RBAC, rate limiting, `GET /api/users/me`, `GET /api/admin/status`.
+- **Cricket Simulator & Scoring Engine:** Legal/illegal deliveries, extras (`wide`, `no_ball`, `bye`, `leg_bye`), wickets (including non-dismissal `retired_hurt`), strike rotation, batter/bowler stats, innings & match lifecycle, integer `legalBalls` notation, DB-backed `simulator_locks`, admin `POST /api/matches/:id/simulate`.
+- **Real-Time WebSocket & Redis Pub/Sub:** `/ws?matchId=<id>&since=<seq>` hub with origin checks, IP upgrade rate limiting, heartbeats, backpressure protection, race-safe replay, transactional `outbox_events`, deterministic event tie-breaking, and dual-client Redis Pub/Sub with aggregate health reporting.
+- **Predictions & Leaderboard:** Over buckets (`0-5`, `6-10`, `11+`), `FOR UPDATE` match-row lock preventing post-start submissions, `UNIQUE(user_id, match_id, innings, over)`, exact (`10`) / adjacent (`3`) / missed (`0`) idempotent scoring, privacy-safe leaderboard with deterministic tie-breaking, auto-reconnecting WS hooks.
+- **Fan Chat & Moderation:** `GET/POST /api/matches/:id/chat`, cursor pagination, atomic Redis Lua rate limiter (`5 messages / 10s` per user), fail-closed Gemini moderation (`503` on outage), room-isolated `chat_message` broadcast after commit.
+- **Gemini AI Features:** Asynchronous durable `CommentaryWorker` (`commentaries`), verified-facts-only `POST /api/matches/:id/ask` (no model-generated SQL), idempotent `InningsSummaryService` (`innings_summaries`, strictly 3 verified highlights).
+- **Bonus Features (Phase 9):**
+  - **Wicket Push Notifications:** `GET /api/push/status`, `POST/DELETE /api/push/subscribe`, ownership protection (`403`), durable PostgreSQL `push_notification_jobs` deduplication (`UNIQUE(match_id, seq, notification_type)`, `FOR UPDATE SKIP LOCKED`, lease expiry recovery, `delivered_subscription_ids`, `404`/`410` cleanup).
+  - **PWA & Offline Scorecard:** Standalone Stadium Dark `manifest.json`, security-hardened `sw.js` (never caches POST/auth/tokens/chat/private routes), versioned public `scorecard-cache.ts`, honest `offline (cached)` indicator with `Last synced` timestamp, non-nagging install prompt.
+  - **Voice Ask the Match:** Browser Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`) with explicit click start/stop, editable transcript review before submitting to `POST /api/matches/demo/ask`, and `SpeechSynthesis` playback with overlap prevention and graceful fallback.
 
 ## Technology Stack
 
 | Layer                  | Technology                                               |
 | ---------------------- | -------------------------------------------------------- |
-| Frontend               | Next.js (App Router), React, TypeScript, Tailwind CSS    |
+| Frontend               | Next.js 15 (App Router), React, TypeScript, Tailwind CSS |
 | Backend                | Node.js, TypeScript, Express 5                           |
 | Validation & Contracts | Zod (`@krikbuzz/shared`)                                 |
-| Database & ORM         | PostgreSQL, Prisma                                       |
-| Real-Time & Scaling    | WebSockets (`ws` in Phase 4), Redis Pub/Sub              |
+| Database & ORM         | PostgreSQL (Supabase / local), Prisma 6.19               |
+| Real-Time & Scaling    | WebSockets (`ws`), Redis Pub/Sub (`ioredis`)             |
 | AI                     | Google Gemini API (server-side only)                     |
+| Push & PWA             | Web Push (`web-push`, VAPID), Service Worker, Web Speech |
 | Testing                | Vitest, Supertest, Playwright                            |
-| Tooling                | pnpm workspaces, ESLint (flat config), Prettier          |
-| Local Infrastructure   | Docker Compose (PostgreSQL 16 + Redis 7)                 |
+| Tooling                | pnpm workspaces, ESLint 9 (flat config), Prettier        |
 | Deployment Target      | Vercel (`apps/web`) + managed stateful host (`apps/api`) |
 
 ## Architecture Overview
 
-Verified against current official Vercel documentation (including Fluid Compute):
-
-- **`apps/web` (Vercel):** Serves the Next.js App Router frontend, Tailwind UI, PWA assets, and short-lived server routes.
-- **`apps/api` (Long-lived Node.js container host recommended):** Hosts the Express REST API, durable WebSocket hub, continuous cricket simulator loop, persistent TCP Redis `SUBSCRIBE` client, and server-side Gemini integration.
-- **PostgreSQL (Neon/Supabase):** Managed relational store with PgBouncer connection pooling (`DATABASE_URL`) and a direct URL (`DIRECT_URL`) for Prisma migrations.
-- **Redis (Upstash TCP / Redis Cloud):** Native TCP endpoint (`REDIS_URL`) for real-time `PUBLISH`/`SUBSCRIBE` fan-out across API/WebSocket instances.
-
-See [docs/architecture.md](docs/architecture.md) for full details, constraints, and decision rationale.
-
-## Repository Structure
-
-```text
-krikbuzz-live/
-├── apps/
-│   ├── web/                    # Next.js App Router frontend (Vercel target)
-│   │   ├── app/                # Layouts, pages, and /api/health route
-│   │   ├── components/         # Reusable UI components (Phase 2+)
-│   │   ├── hooks/              # Client hooks (Phase 2+)
-│   │   ├── lib/                # Public env loader and client utilities
-│   │   ├── public/             # Static & future PWA assets
-│   │   └── tests/              # Unit/smoke tests & Playwright E2E root
-│   └── api/                    # Node.js + Express backend (stateful host target)
-│       ├── src/
-│       │   ├── config/         # Centralized Zod-validated env configuration
-│       │   ├── middleware/     # Error handler & 404 handler
-│       │   ├── auth/           # Authentication boundary (Phase 2+)
-│       │   ├── matches/        # Matches boundary (Phase 2+)
-│       │   ├── balls/          # Ball events boundary (Phase 2+)
-│       │   ├── simulator/      # Match simulator boundary (Phase 3+)
-│       │   ├── websocket/      # WebSocket hub boundary (Phase 4+)
-│       │   ├── predictions/    # Predictions boundary (Phase 5+)
-│       │   ├── leaderboard/    # Leaderboard boundary (Phase 5+)
-│       │   ├── chat/           # Fan chat boundary (Phase 6+)
-│       │   └── ai/             # Gemini integration boundary (Phase 7+)
-│       └── tests/              # Supertest API smoke & integration tests
-├── packages/
-│   └── shared/                 # @krikbuzz/shared — constants, Zod schemas, TS types
-│       └── src/
-│           ├── constants/
-│           ├── schemas/
-│           └── types/
-├── prisma/
-│   ├── schema.prisma           # PostgreSQL datasource & generator baseline
-│   └── migrations/             # Migration history (Phase 2+)
-├── tests/
-│   ├── contract/               # Cross-service contract tests (Phase 2+)
-│   ├── integration/            # End-to-end backend integration tests (Phase 2+)
-│   └── load/                   # Load/WebSocket stress tests (Phase 9+)
-├── docs/
-│   ├── architecture.md
-│   └── implementation-roadmap.md
-├── .env.example
-├── docker-compose.yml
-├── eslint.config.mjs
-├── package.json
-├── pnpm-workspace.yaml
-└── tsconfig.base.json
-```
+- **`apps/web` (Vercel target):** Serves the Next.js App Router frontend, Stadium Dark UI, PWA shell/manifest, and `/api/health`.
+- **`apps/api` (Long-lived Node.js container host target):** Hosts the Express REST API, `/ws` WebSocket hub, simulator scheduler, outbox publisher, commentary worker, durable push worker, TCP Redis Pub/Sub clients, and server-side Gemini integration.
+- **PostgreSQL:** Source of truth with pooled runtime URL (`DATABASE_URL`) and direct migration URL (`DIRECT_URL`).
+- **Redis:** Native TCP endpoint (`REDIS_URL`, `rediss://` TLS in managed cloud) for cross-instance Pub/Sub and distributed chat rate limiting.
 
 ## Prerequisites
 
 - **Node.js** `>= 22.0.0` (verified on `v24.18.0`)
-- **pnpm** `>= 10.0.0` (can be activated via `corepack enable` or `npm install -g pnpm`)
-- **Docker** & **Docker Compose** (for local PostgreSQL and Redis)
+- **pnpm** `>= 10.0.0`
 - **Git**
+- Optional: **Docker** & **Docker Compose** (or managed Supabase + Redis)
 
-## Installation
+## Installation & Environment Setup
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
+cp .env.example .env
 ```
 
-## Environment Setup
+Key environment variables (never commit `.env`; keep secrets strictly server-side without `NEXT_PUBLIC_`):
 
-1. Copy the template to a local `.env` file (never commit `.env`):
-
-   ```bash
-   cp .env.example .env
-   ```
-
-2. Configure **Supabase PostgreSQL (`krikbuzz-live`, `ap-south-1`)** connection strings from **Supabase Dashboard → Connect** (see [docs/database.md](docs/database.md) for pooler vs session/direct details):
-   - `DATABASE_URL`: Supavisor **Transaction Pooler** (`port 6543`) with `?pgbouncer=true&connection_limit=1`
-   - `DIRECT_URL`: **Direct** or Supavisor **Session Pooler** (`port 5432`) for Prisma migrations
-   - `TEST_DATABASE_URL`: Separate isolated empty database for live constraint tests
-   - `JWT_SECRET`: Strong random secret (at least 32 characters)
-
-   _(For local Docker instead of Supabase, fill `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, and `REDIS_PASSWORD` to match the localhost URLs.)_
-
-3. Keep `JWT_SECRET`, `GEMINI_API_KEY`, `DATABASE_URL`, `DIRECT_URL`, `TEST_DATABASE_URL`, and `REDIS_URL` strictly server-side. Never prefix secrets with `NEXT_PUBLIC_`.
+- **Database:** `DATABASE_URL`, `DIRECT_URL`, optional `TEST_DATABASE_URL` (separate isolated test DB only)
+- **Redis:** `REDIS_URL` (`redis://` local or `rediss://` managed TLS)
+- **Auth:** `JWT_SECRET` (32+ chars), `JWT_EXPIRES_IN`, `JWT_ISSUER`, `JWT_AUDIENCE`, `BCRYPT_SALT_ROUNDS`, `AUTH_COOKIE_NAME`
+- **AI:** `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-2.5-flash`)
+- **Web Push:** `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`
+- **Origins / Ports:** `WEB_ORIGIN`, `API_PORT`, `API_BASE_URL`, `NEXT_PUBLIC_API_BASE_URL`, `NEXT_PUBLIC_WS_URL`
+- **Simulator:** `SIMULATOR_DEFAULT_INTERVAL_MS`
 
 ## Local Development Commands
 
 ```bash
-# Start PostgreSQL and Redis with health checks
-pnpm docker:up
-
-# View service logs / stop services
-pnpm docker:logs
-pnpm docker:down
-
-# Validate and generate Prisma client
 pnpm db:validate
 pnpm db:generate
-
-# Run shared package build + API + Web in parallel
-pnpm dev
-
-# Or run individually
-pnpm dev:web    # http://localhost:3000
-pnpm dev:api    # http://localhost:4000
+pnpm db:migrate:deploy   # Apply committed migrations safely (never use migrate dev on prod)
+pnpm dev                 # Start shared build + API (:4000) + Web (:3000)
 ```
 
 ## Verification & Testing Commands
 
 ```bash
-pnpm typecheck     # Build shared contracts & run strict tsc --noEmit across workspaces
-pnpm lint          # ESLint strict flat config check
+pnpm install --frozen-lockfile
+pnpm db:validate
+pnpm typecheck     # Strict tsc --noEmit across shared, api, web
+pnpm lint          # ESLint 9 flat config
 pnpm format:check  # Prettier formatting check
-pnpm build         # Build shared, api, and web production bundles
-pnpm test          # Run Vitest suites across workspaces
-pnpm test:e2e      # Run Playwright E2E tests (mobile & desktop Chromium)
+pnpm build         # Production builds (use NEXT_IGNORE_INCORRECT_LOCKFILE=1 if parent lockfile exists)
+pnpm test          # Vitest unit & integration suites across workspaces
+pnpm test:e2e      # Playwright E2E tests (mobile & desktop Chromium)
 ```
 
-### Known Tooling Notes (Phase 1)
+## Known Tooling & Environment Limitations
 
-- **ESLint 9 deprecation notice:** `eslint@9.39.5` emits a deprecation warning during `pnpm install` because ESLint 10 is available. ESLint 9 is intentionally retained for compatibility with `@next/eslint-plugin-next@15.5.31` and the current plugin stack.
-- **Next.js Windows parent lockfile scan (`EPERM`):** Next.js `15.5.31` runs `next/dist/lib/patch-incorrect-lockfile.js`, which walks upward for `package-lock.json` even in a pnpm workspace. If an unrelated `package-lock.json` exists in a parent directory outside the workspace (e.g., user home directory), restricted environments may log an `EPERM` read error without blocking the build. To skip that scan without touching external files, run with `NEXT_IGNORE_INCORRECT_LOCKFILE=1`.
-- **Docker Compose:** `docker-compose.yml` uses named volumes, env-var credentials, and service health checks, but runtime container verification requires Docker Desktop to be installed and running.
-
-## Deployment Architecture Overview
-
-- **Frontend (`apps/web`):** Deploy to **Vercel** pointing the root directory at `apps/web` (with monorepo package transpilation enabled for `@krikbuzz/shared`).
-- **Backend (`apps/api`):** Deploy to a long-lived container host (e.g., Railway, Fly.io, Render, or Google Cloud Run with `min-instances >= 1`) so persistent WebSockets, the continuous match simulator, and TCP Redis `SUBSCRIBE` operate reliably without hitting serverless duration caps.
-- **Database & Cache:** Managed PostgreSQL (Neon with `-pooler` + direct migration URL) and managed Redis supporting native TCP connections.
+- **External keys required for live smoke tests:** Live Gemini AI checks (`GEMINI_API_KEY`) and real browser Web Push delivery (`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`) are deferred until valid credentials are supplied in `.env`.
+- **Isolated `TEST_DATABASE_URL`:** Default `pnpm test` skips the 3 live-PostgreSQL test files (`db.constraints.test.ts` live check, `predictions.db.test.ts`, `push.db.test.ts`) unless an isolated `TEST_DATABASE_URL` is provided.
+- **No dedicated `/profile` or `/admin` UI pages:** User profile (`GET /api/users/me`) and admin controls (`GET /api/admin/status`, `POST /api/matches/:id/simulate`, `POST /api/matches/:id/summary/generate`) are implemented as authenticated API endpoints.
+- **Physical Voice QA:** Automated tests verify Web Speech capability detection, sanitization, and UI controls; live microphone/speaker quality requires manual browser verification.
+- **Initial migration checksum note:** The leading UTF-8 BOM in `20261222000000_init/migration.sql` was removed so fresh empty PostgreSQL bootstraps succeed cleanly. Do not run `prisma migrate dev` against the pre-existing production Supabase database; use `prisma migrate deploy`.
+- **ESLint 9:** Intentionally retained for compatibility with `@next/eslint-plugin-next@15.5.31`.
+- **Next.js Windows parent lockfile scan (`EPERM`):** Pass `NEXT_IGNORE_INCORRECT_LOCKFILE=1` when building if an unrelated `package-lock.json` exists above the workspace.
 
 ## Roadmap
 
-All 10 development phases are documented in [docs/implementation-roadmap.md](docs/implementation-roadmap.md).
+All development phases are documented in [docs/implementation-roadmap.md](docs/implementation-roadmap.md).
