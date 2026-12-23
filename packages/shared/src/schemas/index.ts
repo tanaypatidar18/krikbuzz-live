@@ -453,6 +453,36 @@ export const ballBroadcastEventSchema = z.object({
   timestamp: isoTimestampSchema,
 });
 
+export const pushSubscribeRequestSchema = z
+  .object({
+    endpoint: z
+      .string()
+      .url()
+      .refine((u) => u.startsWith('https://') || u.startsWith('http://localhost'), {
+        message: 'Push endpoint must use HTTPS.',
+      }),
+    keys: z.object({
+      p256dh: z.string().min(16).max(256),
+      auth: z.string().min(8).max(128),
+    }),
+    matchId: z.string().min(1).max(64).optional(),
+    enabled: z.boolean().optional().default(true),
+  })
+  .strict();
+
+export const pushUnsubscribeRequestSchema = z
+  .object({
+    endpoint: z.string().url(),
+  })
+  .strict();
+
+export const pushStatusResponseSchema = z.object({
+  configured: z.boolean(),
+  publicKey: z.string().nullable(),
+  subscribedCount: z.number().int().min(0),
+  matchIds: z.array(z.string()),
+});
+
 export const realtimeEventSchema = z.discriminatedUnion('type', [
   ballBroadcastEventSchema,
   predictionUpdateEventSchema,

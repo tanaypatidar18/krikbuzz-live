@@ -16,7 +16,7 @@ test.describe('Core page rendering and UI states', () => {
     await expect(page.getByRole('heading', { name: 'AI Commentary' })).toBeVisible();
 
     await expect(page.getByText(/Disconnected|Connecting|Reconnecting/i).first()).toBeVisible();
-    await expect(page.getByText(/Offline Preview Fixture/i)).toBeVisible();
+    await expect(page.getByText('Offline Preview Fixture', { exact: true })).toBeVisible();
   });
 
   test('predictions page renders buckets and honest auth/offline state', async ({ page }) => {
@@ -47,7 +47,7 @@ test.describe('Core page rendering and UI states', () => {
     await expect(page.getByText(/0\/280/)).toBeVisible();
   });
 
-  test('ask the match page renders suggested prompts, input, and mic placeholder', async ({
+  test('ask the match page renders suggested prompts, input, and voice button', async ({
     page,
   }) => {
     await page.goto('/ask');
@@ -55,7 +55,9 @@ test.describe('Core page rendering and UI states', () => {
     await expect(
       page.getByRole('heading', { level: 1, name: /Match Intelligence Assistant/i }),
     ).toBeVisible();
-    await expect(page.getByRole('button', { name: /Voice input placeholder/i })).toBeDisabled();
+    await expect(
+      page.getByRole('button', { name: /Start voice input|Voice input is not supported/i }),
+    ).toBeVisible();
     await expect(page.getByRole('button', { name: 'Who is the top scorer?' })).toBeVisible();
     await expect(page.getByLabel(/Ask a question about the match/i)).toBeVisible();
   });

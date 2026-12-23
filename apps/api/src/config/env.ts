@@ -41,6 +41,9 @@ const envSchema = z.object({
 
   GEMINI_API_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
   GEMINI_MODEL: z.string().min(1).default('gemini-2.5-flash'),
+  VAPID_PUBLIC_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  VAPID_PRIVATE_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  VAPID_SUBJECT: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
   SIMULATOR_DEFAULT_INTERVAL_MS: z.coerce.number().int().min(500).max(60000).default(5000),
 });
 

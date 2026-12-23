@@ -36,6 +36,9 @@ import type {
   predictionStatusSchema,
   predictionUpdateEventSchema,
   publicUserSchema,
+  pushStatusResponseSchema,
+  pushSubscribeRequestSchema,
+  pushUnsubscribeRequestSchema,
   realtimeEventSchema,
   signupRequestSchema,
   submitPredictionRequestSchema,
@@ -98,6 +101,9 @@ export type AskMatchRequest = z.infer<typeof askMatchRequestSchema>;
 export type AskMatchResponse = z.infer<typeof askMatchResponseSchema>;
 export type SummaryHighlight = z.infer<typeof summaryHighlightSchema>;
 export type InningsSummary = z.infer<typeof inningsSummarySchema>;
+export type PushSubscribeRequest = z.infer<typeof pushSubscribeRequestSchema>;
+export type PushUnsubscribeRequest = z.infer<typeof pushUnsubscribeRequestSchema>;
+export type PushStatusResponse = z.infer<typeof pushStatusResponseSchema>;
 
 export type WsEventType = z.infer<typeof wsEventTypeSchema>;
 export type WsClientMessage = z.infer<typeof wsClientMessageSchema>;

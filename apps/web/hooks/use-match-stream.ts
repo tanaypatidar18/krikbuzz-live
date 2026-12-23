@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BallBroadcastEvent } from '@krikbuzz/shared';
 import type { StreamConnectionState } from '@/data/mock/types';
+import { loadScorecardSnapshot, saveScorecardSnapshot } from '@/lib/offline/scorecard-cache';
 import {
   ballRecordFromBroadcast,
   calculateReconnectDelayMs,
@@ -22,6 +23,8 @@ export interface UseMatchStreamResult {
   readonly lastSeq: number;
   readonly error: string | null;
   readonly hasLiveData: boolean;
+  readonly isOfflineCached: boolean;
+  readonly lastSyncedAt: string | null;
   readonly retry: () => void;
 }
 
@@ -105,12 +108,31 @@ export function useMatchStream(matchId: string): UseMatchStreamResult {
   const [liveBalls, setLiveBalls] = useState<ApiBallRecord[]>([]);
   const [lastSeq, setLastSeq] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [isOfflineCached, setIsOfflineCached] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
 
   const lastSeqRef = useRef(0);
+  const scoreboardRef = useRef<ApiMatchScoreboard | null>(null);
   const reconnectAttemptRef = useRef(0);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isRecoveringRef = useRef(false);
+
+  const applyFreshScoreboard = useCallback(
+    (fresh: ApiMatchScoreboard) => {
+      scoreboardRef.current = fresh;
+      setScoreboard(fresh);
+      setLiveBalls([...fresh.recentDeliveries]);
+      setIsOfflineCached(false);
+      const savedOk = saveScorecardSnapshot(matchId, fresh);
+      setLastSyncedAt(savedOk ? new Date().toISOString() : new Date().toISOString());
+      if (fresh.lastSeq > lastSeqRef.current) {
+        lastSeqRef.current = fresh.lastSeq;
+        setLastSeq(fresh.lastSeq);
+      }
+    },
+    [matchId],
+  );
 
   const retry = useCallback(() => {
     reconnectAttemptRef.current = 0;
@@ -134,12 +156,7 @@ export function useMatchStream(matchId: string): UseMatchStreamResult {
         void fetchMatchScoreboard(matchId, abortController.signal)
           .then((fresh) => {
             if (disposed) return;
-            setScoreboard(fresh);
-            setLiveBalls([...fresh.recentDeliveries]);
-            if (fresh.lastSeq > lastSeqRef.current) {
-              lastSeqRef.current = fresh.lastSeq;
-              setLastSeq(fresh.lastSeq);
-            }
+            applyFreshScoreboard(fresh);
           })
           .catch(() => {
             // Keep existing authoritative state on transient refresh failure.
@@ -177,12 +194,7 @@ export function useMatchStream(matchId: string): UseMatchStreamResult {
           // Re-fetch full authoritative batter/bowler/run-rate snapshot.
           const fresh = await fetchMatchScoreboard(matchId, abortController.signal);
           if (!disposed) {
-            setScoreboard(fresh);
-            setLiveBalls([...fresh.recentDeliveries]);
-            if (fresh.lastSeq > lastSeqRef.current) {
-              lastSeqRef.current = fresh.lastSeq;
-              setLastSeq(fresh.lastSeq);
-            }
+            applyFreshScoreboard(fresh);
           }
         }
       } catch {
@@ -216,7 +228,14 @@ export function useMatchStream(matchId: string): UseMatchStreamResult {
         if (prev.some((b) => b.seq === record.seq)) return prev;
         return [...prev, record].slice(-48);
       });
-      setScoreboard((prev) => (prev ? applyBallToScoreboard(prev, record, event.innings) : prev));
+      setScoreboard((prev) => {
+        if (!prev) return prev;
+        const next = applyBallToScoreboard(prev, record, event.innings);
+        scoreboardRef.current = next;
+        saveScorecardSnapshot(matchId, next);
+        setLastSyncedAt(new Date().toISOString());
+        return next;
+      });
       scheduleScoreboardRefresh();
     };
 
@@ -274,13 +293,25 @@ export function useMatchStream(matchId: string): UseMatchStreamResult {
       try {
         const initial = await fetchMatchScoreboard(matchId, abortController.signal);
         if (disposed) return;
-        setScoreboard(initial);
-        setLiveBalls([...initial.recentDeliveries]);
-        lastSeqRef.current = initial.lastSeq;
-        setLastSeq(initial.lastSeq);
+        applyFreshScoreboard(initial);
         connectSocket();
       } catch (err) {
         if (disposed) return;
+        const cached = loadScorecardSnapshot(matchId);
+        if (cached) {
+          scoreboardRef.current = cached.scoreboard;
+          setScoreboard(cached.scoreboard);
+          setLiveBalls([...cached.scoreboard.recentDeliveries]);
+          lastSeqRef.current = cached.scoreboard.lastSeq;
+          setLastSeq(cached.scoreboard.lastSeq);
+          setIsOfflineCached(true);
+          setLastSyncedAt(cached.syncedAt);
+          setConnectionState('disconnected');
+          setError('Showing last synced scorecard snapshot while offline.');
+          return;
+        }
+        setIsOfflineCached(false);
+        setLastSyncedAt(null);
         setConnectionState('disconnected');
         setError(
           err instanceof Error
@@ -290,10 +321,30 @@ export function useMatchStream(matchId: string): UseMatchStreamResult {
       }
     };
 
+    const handleOffline = () => {
+      if (disposed) return;
+      if (scoreboardRef.current) {
+        setIsOfflineCached(true);
+        setError('You are offline. Showing last synced scorecard snapshot.');
+      }
+      setConnectionState('disconnected');
+    };
+
+    const handleOnline = () => {
+      if (disposed) return;
+      reconnectAttemptRef.current = 0;
+      setRetryNonce((n) => n + 1);
+    };
+
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+
     void bootstrap();
 
     return () => {
       disposed = true;
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
       abortController.abort();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
@@ -302,7 +353,7 @@ export function useMatchStream(matchId: string): UseMatchStreamResult {
         socket.close();
       }
     };
-  }, [matchId, retryNonce]);
+  }, [matchId, retryNonce, applyFreshScoreboard]);
 
   return {
     connectionState,
@@ -310,7 +361,9 @@ export function useMatchStream(matchId: string): UseMatchStreamResult {
     liveBalls,
     lastSeq,
     error,
-    hasLiveData: scoreboard !== null,
+    hasLiveData: scoreboard !== null && !isOfflineCached,
+    isOfflineCached,
+    lastSyncedAt,
     retry,
   };
 }

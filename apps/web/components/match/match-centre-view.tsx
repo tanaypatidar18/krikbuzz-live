@@ -13,6 +13,7 @@ import type {
 import { useMatchStream } from '@/hooks/use-match-stream';
 import type { ApiBallRecord, ApiMatchScoreboard } from '@/lib/api/matches';
 import { DemoBanner } from '@/components/layout/demo-banner';
+import { InstallAppButton, WicketAlertsToggle } from '@/components/pwa/pwa-controls';
 import { Button, ButtonLink, EmptyState, StatusBadge } from '@/components/ui';
 import { BattingTable, BowlingTable } from './batting-bowling-tables';
 import { ConnectionStatusBadge } from './connection-indicator';
@@ -178,8 +179,24 @@ function mapLiveScoreboardToView(
 }
 
 export function MatchCentreView() {
-  const { connectionState, scoreboard, liveBalls, lastSeq, error, hasLiveData, retry } =
-    useMatchStream('demo');
+  const {
+    connectionState,
+    scoreboard,
+    liveBalls,
+    lastSeq,
+    error,
+    hasLiveData,
+    isOfflineCached,
+    lastSyncedAt,
+    retry,
+  } = useMatchStream('demo');
+
+  const formattedSyncTime = lastSyncedAt
+    ? new Date(lastSyncedAt).toLocaleString(undefined, {
+        dateStyle: 'short',
+        timeStyle: 'medium',
+      })
+    : null;
 
   const viewData = useMemo(() => {
     if (scoreboard) {
@@ -197,17 +214,32 @@ export function MatchCentreView() {
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <StatusBadge
-              tone={hasLiveData && match.status === 'live' ? 'live' : 'neutral'}
+              tone={
+                hasLiveData && match.status === 'live'
+                  ? 'live'
+                  : isOfflineCached
+                    ? 'warning'
+                    : 'neutral'
+              }
               dot={hasLiveData && match.status === 'live'}
               pulse={hasLiveData && match.status === 'live'}
             >
-              {hasLiveData ? match.status.replace('_', ' ') : 'offline preview'}
+              {hasLiveData
+                ? match.status.replace('_', ' ')
+                : isOfflineCached
+                  ? 'offline (cached)'
+                  : 'offline preview'}
             </StatusBadge>
             <StatusBadge tone="neutral">{match.format}</StatusBadge>
-            {!hasLiveData ? (
+            {!hasLiveData && !isOfflineCached ? (
               <span className="inline-flex items-center gap-1 text-xs text-ink-muted">
                 <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
                 {match.venue}
+              </span>
+            ) : null}
+            {isOfflineCached && formattedSyncTime ? (
+              <span className="font-mono text-xs text-ink-muted">
+                Last synced: {formattedSyncTime}
               </span>
             ) : null}
           </div>
@@ -222,6 +254,8 @@ export function MatchCentreView() {
         <div className="flex flex-col items-start gap-3 lg:items-end">
           <div className="flex flex-wrap items-center gap-2">
             <ConnectionStatusBadge state={connectionState} />
+            <InstallAppButton />
+            <WicketAlertsToggle matchId="demo" />
             {connectionState === 'disconnected' ? (
               <Button
                 type="button"
@@ -251,12 +285,17 @@ export function MatchCentreView() {
       </div>
 
       {hasLiveData ? (
-        <DemoBanner message="Scoreboard, deliveries, batting, and bowling stats are streamed live from PostgreSQL via WebSocket + HTTP replay reconciliation. AI commentary remains a demo placeholder until Phase 8." />
+        <DemoBanner message="Scoreboard, deliveries, batting, and bowling stats are streamed live from PostgreSQL via WebSocket + HTTP replay reconciliation. Public snapshots are cached locally for offline viewing." />
+      ) : isOfflineCached ? (
+        <DemoBanner
+          message={`Offline — displaying last synced public scorecard snapshot${formattedSyncTime ? ` from ${formattedSyncTime}` : ''}. Live updates will resume automatically when connectivity returns.`}
+        />
       ) : (
         <DemoBanner
           message={
-            error ??
-            'Connecting to the live API + WebSocket stream. Displaying offline preview fixture until the backend responds.'
+            error
+              ? `${error} Offline Preview Fixture shown because no cached scorecard snapshot is available yet.`
+              : 'Connecting to the live API + WebSocket stream. Offline Preview Fixture shown until the backend responds.'
           }
         />
       )}

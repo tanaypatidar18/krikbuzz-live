@@ -45,6 +45,17 @@ import {
 } from './predictions/predictions.repository.js';
 import { createPredictionsRouter } from './predictions/predictions.routes.js';
 import { PredictionsService } from './predictions/predictions.service.js';
+import {
+  PrismaPushSubscriptionRepository,
+  type PushSubscriptionRepository,
+} from './push/push.repository.js';
+import { createPushRouter } from './push/push.routes.js';
+import {
+  isConfiguredVapid,
+  PushNotificationService,
+  WebPushSender,
+  type PushSender,
+} from './push/push.service.js';
 import { OutboxPublisher } from './realtime/outbox.publisher.js';
 import { PrismaOutboxRepository, type OutboxRepository } from './realtime/outbox.repository.js';
 import {
@@ -74,6 +85,8 @@ export interface CreateAppOptions {
   readonly geminiClient?: GeminiClient | undefined;
   readonly commentaryRepository?: CommentaryRepository | undefined;
   readonly summaryRepository?: InningsSummaryRepository | undefined;
+  readonly pushRepository?: PushSubscriptionRepository | undefined;
+  readonly pushSender?: PushSender | undefined;
   readonly outboxRepository?: OutboxRepository | undefined;
   readonly eventBus?: RealtimeEventBus | undefined;
   readonly realtimeMetrics?: RealtimeMetrics | undefined;
@@ -92,6 +105,7 @@ export interface AppBundle {
   readonly chatRateLimiter: ChatRateLimiter | null;
   readonly commentaryWorker: CommentaryWorker | null;
   readonly summaryService: InningsSummaryService | null;
+  readonly pushService: PushNotificationService | null;
   readonly outboxPublisher: OutboxPublisher | null;
   readonly eventBus: RealtimeEventBus;
   readonly realtimeMetrics: RealtimeMetrics;
@@ -196,6 +210,7 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
   let chatRateLimiter: ChatRateLimiter | null = null;
   let commentaryWorker: CommentaryWorker | null = null;
   let summaryService: InningsSummaryService | null = null;
+  let pushService: PushNotificationService | null = null;
   let outboxPublisher: OutboxPublisher | null = null;
 
   if (options.simulatorRepository || env.DATABASE_URL) {
@@ -263,6 +278,27 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
       summaryService = new InningsSummaryService(summaryRepo, simulatorRepository, geminiClient);
     }
 
+    const pushRepo =
+      options.pushRepository ??
+      (env.DATABASE_URL && !options.simulatorRepository
+        ? new PrismaPushSubscriptionRepository(getPrismaClient())
+        : null);
+
+    if (pushRepo) {
+      const vapid = isConfiguredVapid(env);
+      const sender = options.pushSender ?? (vapid ? new WebPushSender(vapid) : null);
+      pushService = new PushNotificationService(pushRepo, vapid, sender);
+      app.use(
+        '/api/push',
+        createPushRouter({
+          repo: pushRepo,
+          service: pushService,
+          simulatorRepo: simulatorRepository,
+          authenticateUser,
+        }),
+      );
+    }
+
     simulatorService = new SimulatorService(
       simulatorRepository,
       simLock,
@@ -313,6 +349,22 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
           })().catch((error: unknown) => {
             console.warn(
               '[ai-summary] Auto-summary error:',
+              error instanceof Error ? error.message : 'Unknown error',
+            );
+          });
+        }
+        // Non-blocking async wicket push notification dispatch.
+        if (pushService && firstBall) {
+          void (async () => {
+            const match = await simulatorRepository?.findMatchByIdOrSlug(firstBall.matchId);
+            for (const d of deliveries) {
+              if (d.isWicket && d.wicketType !== 'retired_hurt') {
+                await pushService?.dispatchForDelivery(d, match?.slug ?? null);
+              }
+            }
+          })().catch((error: unknown) => {
+            console.warn(
+              '[push] Async wicket notification error:',
               error instanceof Error ? error.message : 'Unknown error',
             );
           });
@@ -408,6 +460,7 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
     chatRateLimiter,
     commentaryWorker,
     summaryService,
+    pushService,
     outboxPublisher,
     eventBus,
     realtimeMetrics,
