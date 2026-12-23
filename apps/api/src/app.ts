@@ -45,6 +45,7 @@ import {
 } from './predictions/predictions.repository.js';
 import { createPredictionsRouter } from './predictions/predictions.routes.js';
 import { PredictionsService } from './predictions/predictions.service.js';
+import { PrismaPushJobRepository, type PushJobRepository } from './push/push.job.repository.js';
 import {
   PrismaPushSubscriptionRepository,
   type PushSubscriptionRepository,
@@ -86,6 +87,7 @@ export interface CreateAppOptions {
   readonly commentaryRepository?: CommentaryRepository | undefined;
   readonly summaryRepository?: InningsSummaryRepository | undefined;
   readonly pushRepository?: PushSubscriptionRepository | undefined;
+  readonly pushJobRepository?: PushJobRepository | undefined;
   readonly pushSender?: PushSender | undefined;
   readonly outboxRepository?: OutboxRepository | undefined;
   readonly eventBus?: RealtimeEventBus | undefined;
@@ -284,10 +286,16 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
         ? new PrismaPushSubscriptionRepository(getPrismaClient())
         : null);
 
-    if (pushRepo) {
+    const pushJobRepo =
+      options.pushJobRepository ??
+      (env.DATABASE_URL && !options.simulatorRepository
+        ? new PrismaPushJobRepository(getPrismaClient())
+        : null);
+
+    if (pushRepo && pushJobRepo) {
       const vapid = isConfiguredVapid(env);
       const sender = options.pushSender ?? (vapid ? new WebPushSender(vapid) : null);
-      pushService = new PushNotificationService(pushRepo, vapid, sender);
+      pushService = new PushNotificationService(pushRepo, pushJobRepo, vapid, sender);
       app.use(
         '/api/push',
         createPushRouter({

@@ -1,6 +1,10 @@
+import { randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
 import webpush from 'web-push';
 import type { PushStatusResponse } from '@krikbuzz/shared';
+import { calculateBackoffDelayMs } from '../realtime/realtime.bus.js';
 import type { StoredBallRecord } from '../simulator/simulator.types.js';
+import type { PushJobRepository } from './push.job.repository.js';
 import type { PushSubscriptionRepository, StoredPushSubscription } from './push.repository.js';
 
 export interface VapidConfig {
@@ -60,24 +64,63 @@ function isExpiredSubscriptionError(error: unknown): boolean {
   return statusCode === 404 || statusCode === 410;
 }
 
+export interface PushServiceOptions {
+  readonly maxAttempts?: number;
+  readonly leaseDurationMs?: number;
+  readonly pollIntervalMs?: number;
+  readonly batchSize?: number;
+  readonly workerId?: string;
+  readonly backoffBaseMs?: number;
+  readonly backoffMaxMs?: number;
+}
+
+export interface ProcessPushResult {
+  readonly claimed: number;
+  readonly sent: number;
+  readonly removed: number;
+  readonly retried: number;
+  readonly failed: number;
+}
+
 /**
- * Asynchronous wicket push notification coordinator.
+ * Durable, multi-instance-safe wicket push notification coordinator.
+ *
+ * Guarantees:
+ * - Zero reliance on in-memory deduplication sets.
+ * - Logical identity `(matchId, seq, notificationType)` enforced by PostgreSQL UNIQUE constraint.
+ * - Atomic job claiming prevents two concurrent workers or API instances from sending the same job.
+ * - Expired `processing` leases recover automatically after worker crashes (bounded by `maxAttempts`).
+ * - Tracks delivered subscription IDs so retries after partial failures skip already-accepted devices.
+ * - Marks a job `sent` ONLY after all active targets succeed or are cleaned up as expired (404/410).
  * - Never blocks simulator scoring or WebSocket broadcasting.
- * - Ignores non-dismissal `retired_hurt` events.
- * - Deduplicates notifications per `(matchId, seq)` to prevent double sends.
- * - Retries transient provider errors up to `maxAttempts` and removes expired (404/410) devices.
  */
 export class PushNotificationService {
-  private readonly sentKeys = new Set<string>();
   private readonly maxAttempts: number;
+  private readonly leaseDurationMs: number;
+  private readonly pollIntervalMs: number;
+  private readonly batchSize: number;
+  private readonly workerId: string;
+  private readonly backoffBaseMs: number;
+  private readonly backoffMaxMs: number;
+
+  private timer: NodeJS.Timeout | null = null;
+  private processing = false;
+  private needsRepass = false;
 
   constructor(
     private readonly repo: PushSubscriptionRepository,
+    private readonly jobRepo: PushJobRepository,
     private readonly vapid: VapidConfig | null,
     private readonly sender: PushSender | null,
-    options: { readonly maxAttempts?: number } = {},
+    options: PushServiceOptions = {},
   ) {
-    this.maxAttempts = options.maxAttempts ?? 2;
+    this.maxAttempts = options.maxAttempts ?? 3;
+    this.leaseDurationMs = options.leaseDurationMs ?? 30_000;
+    this.pollIntervalMs = options.pollIntervalMs ?? 2_000;
+    this.batchSize = options.batchSize ?? 10;
+    this.workerId = options.workerId ?? `${hostname()}-${process.pid}-${randomUUID().slice(0, 8)}`;
+    this.backoffBaseMs = options.backoffBaseMs ?? 1_000;
+    this.backoffMaxMs = options.backoffMaxMs ?? 30_000;
   }
 
   get isConfigured(): boolean {
@@ -86,6 +129,27 @@ export class PushNotificationService {
 
   get publicKey(): string | null {
     return this.vapid?.publicKey ?? null;
+  }
+
+  start(): void {
+    if (this.timer || !this.sender) return;
+    this.timer = setInterval(() => {
+      void this.processPending();
+    }, this.pollIntervalMs);
+    this.timer.unref?.();
+    void this.processPending();
+  }
+
+  stop(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  kick(): void {
+    if (!this.sender) return;
+    void this.processPending();
   }
 
   async getStatusForUser(userId: string): Promise<PushStatusResponse> {
@@ -102,26 +166,16 @@ export class PushNotificationService {
     };
   }
 
-  async dispatchForDelivery(
+  /**
+   * Idempotently enqueues a durable wicket notification job in PostgreSQL.
+   * Ignores non-wickets and non-dismissal `retired_hurt` events.
+   */
+  async enqueueWicketJob(
     ball: StoredBallRecord,
     matchSlug?: string | null,
-  ): Promise<{ readonly sent: number; readonly removed: number; readonly failed: number }> {
-    // Only send for true wicket dismissals (never `retired_hurt`).
+  ): Promise<{ readonly created: boolean }> {
     if (!ball.isWicket || ball.wicketType === 'retired_hurt') {
-      return { sent: 0, removed: 0, failed: 0 };
-    }
-    if (!this.sender) {
-      return { sent: 0, removed: 0, failed: 0 };
-    }
-
-    const dedupeKey = `${ball.matchId}:${ball.seq}`;
-    if (this.sentKeys.has(dedupeKey)) {
-      return { sent: 0, removed: 0, failed: 0 };
-    }
-    this.sentKeys.add(dedupeKey);
-    if (this.sentKeys.size > 1000) {
-      const oldest = this.sentKeys.values().next().value;
-      if (oldest !== undefined) this.sentKeys.delete(oldest);
+      return { created: false };
     }
 
     const routeSlug = matchSlug ?? ball.matchId;
@@ -133,38 +187,114 @@ export class PushNotificationService {
       seq: ball.seq,
       timestamp: ball.createdAt.toISOString(),
     };
-    const payloadJson = JSON.stringify(payload);
 
-    const subs = await this.repo.listActiveForMatch(ball.matchId);
-    let sent = 0;
-    let removed = 0;
-    let failed = 0;
+    return this.jobRepo.enqueueJob({
+      matchId: ball.matchId,
+      seq: ball.seq,
+      notificationType: 'wicket',
+      payload,
+      maxAttempts: this.maxAttempts,
+    });
+  }
 
-    for (const sub of subs) {
-      let delivered = false;
-      for (let attempt = 1; attempt <= this.maxAttempts; attempt += 1) {
-        try {
-          await this.sender.sendNotification(sub, payloadJson);
-          sent += 1;
-          delivered = true;
-          break;
-        } catch (error) {
-          if (isExpiredSubscriptionError(error)) {
-            await this.repo.deleteByEndpoint(sub.endpoint);
-            removed += 1;
-            delivered = true;
-            break;
-          }
-          if (attempt >= this.maxAttempts) {
-            break;
-          }
-        }
-      }
-      if (!delivered) {
-        failed += 1;
-      }
+  /**
+   * Atomically claims and processes pending or lease-expired push notification jobs.
+   */
+  async processPending(now = new Date()): Promise<ProcessPushResult> {
+    if (!this.sender) {
+      return { claimed: 0, sent: 0, removed: 0, retried: 0, failed: 0 };
+    }
+    if (this.processing) {
+      this.needsRepass = true;
+      return { claimed: 0, sent: 0, removed: 0, retried: 0, failed: 0 };
     }
 
-    return { sent, removed, failed };
+    this.processing = true;
+    let claimed = 0;
+    let sent = 0;
+    let removed = 0;
+    let retried = 0;
+    let failed = 0;
+
+    try {
+      do {
+        this.needsRepass = false;
+        const jobs = await this.jobRepo.claimNextJobs({
+          workerId: this.workerId,
+          limit: this.batchSize,
+          leaseDurationMs: this.leaseDurationMs,
+          now,
+        });
+        claimed += jobs.length;
+
+        for (const job of jobs) {
+          const payloadJson = JSON.stringify(job.payload);
+          const alreadyDelivered = new Set(job.deliveredSubscriptionIds);
+          const subs = await this.repo.listActiveForMatch(job.matchId);
+
+          let hadTransientError = false;
+          let lastError = 'Push provider delivery failed.';
+
+          for (const sub of subs) {
+            if (alreadyDelivered.has(sub.id)) {
+              continue;
+            }
+            try {
+              await this.sender.sendNotification(sub, payloadJson);
+              await this.jobRepo.recordDeliveredSubscription(job.id, this.workerId, sub.id);
+              alreadyDelivered.add(sub.id);
+              sent += 1;
+            } catch (error) {
+              if (isExpiredSubscriptionError(error)) {
+                await this.repo.deleteByEndpoint(sub.endpoint);
+                removed += 1;
+              } else {
+                hadTransientError = true;
+                lastError =
+                  error instanceof Error ? error.message : 'Temporary push provider error';
+              }
+            }
+          }
+
+          if (!hadTransientError) {
+            await this.jobRepo.markSent(job.id, this.workerId);
+          } else if (job.attempts >= job.maxAttempts) {
+            await this.jobRepo.markFailed(job.id, this.workerId, lastError);
+            failed += 1;
+          } else {
+            const delayMs = calculateBackoffDelayMs(job.attempts, {
+              baseMs: this.backoffBaseMs,
+              maxMs: this.backoffMaxMs,
+            });
+            await this.jobRepo.scheduleRetry(
+              job.id,
+              this.workerId,
+              new Date(now.getTime() + delayMs),
+              lastError,
+            );
+            retried += 1;
+          }
+        }
+      } while (this.needsRepass);
+    } finally {
+      this.processing = false;
+    }
+
+    return { claimed, sent, removed, retried, failed };
+  }
+
+  /**
+   * Convenience method: durably enqueues the wicket job and triggers immediate processing.
+   */
+  async dispatchForDelivery(
+    ball: StoredBallRecord,
+    matchSlug?: string | null,
+    now = new Date(),
+  ): Promise<ProcessPushResult> {
+    const enqueued = await this.enqueueWicketJob(ball, matchSlug);
+    if (!enqueued.created) {
+      return { claimed: 0, sent: 0, removed: 0, retried: 0, failed: 0 };
+    }
+    return this.processPending(now);
   }
 }

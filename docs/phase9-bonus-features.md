@@ -30,8 +30,9 @@ This document describes the architecture, configuration, security model, testing
 - Hooked non-blockingly into `onDeliveryCommitted` inside `apps/api/src/app.ts`.
 - Triggers only on genuine wicket dismissals (`ball.isWicket && ball.wicketType !== 'retired_hurt'`).
 - Payload contains verified match data only (`title`, `body`, `matchId`, `url`, `seq`, `timestamp`).
-- Deduplicates in-memory per `(matchId, seq)` and pairs with service worker notification `tag: wicket-${matchId}-${seq}`.
-- Retries transient provider errors up to `maxAttempts` (`2`) and deletes permanently expired subscriptions (`404` / `410`).
+- Deduplicates durably across all API instances using PostgreSQL table `push_notification_jobs` (`UNIQUE(match_id, seq, notification_type)`, migration `20261223050000_phase9_push_notification_jobs`) paired with service worker notification `tag: wicket-${matchId}-${seq}`.
+- Atomically claims jobs with `FOR UPDATE SKIP LOCKED`, tracks `pending` / `processing` / `sent` / `failed` states, fences completion updates by `worker_id`, and recovers crashed worker leases after `lease_expires_at` (bounded by `max_attempts`).
+- Tracks `delivered_subscription_ids` so retries after partial provider failures skip already-accepted devices, and marks jobs `sent` only after all active targets succeed or expired (`404` / `410`) subscriptions are cleaned up.
 - Failures never block ball persistence, simulator ticks, or WebSocket broadcasts.
 
 ### Environment Variables (API only)
@@ -102,5 +103,5 @@ VAPID_SUBJECT=mailto:alerts@example.com
 
 1. **Real browser/device push delivery:** `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` are not yet set in `.env`. Automated tests use a mocked `PushSender` — real OS push delivery requires setting VAPID keys and testing on HTTPS or `localhost` in a push-capable browser.
 2. **Real microphone STT / speaker TTS QA:** Headless CI/Playwright environments lack physical microphones; manual verification in Chrome/Edge is required to confirm live audio transcription quality.
-3. **In-memory `(matchId, seq)` push dedup:** Deduplication is per-process in memory (plus service worker notification `tag`). Multi-instance production deployments wanting strict cross-instance push dedup should back push jobs with a durable DB table or Redis key.
+3. **Isolated live PostgreSQL worker test:** `PrismaPushJobRepository` raw SQL (`FOR UPDATE SKIP LOCKED` + lease recovery) is deployed to Supabase with RLS enabled; multi-instance concurrency tests in `push.integration.test.ts` use an isolated in-memory mirror matching the same constraints because `TEST_DATABASE_URL` is not configured.
 4. **Live Gemini verification & isolated `TEST_DATABASE_URL`:** Remain deferred from earlier phases (placeholder `GEMINI_API_KEY`; no separate test Postgres database configured).

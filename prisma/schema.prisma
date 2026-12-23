@@ -85,6 +85,13 @@ enum CommentaryStatus {
   failed
 }
 
+enum PushJobStatus {
+  pending
+  processing
+  sent
+  failed
+}
+
 // ---------------------------------------------------------------------------
 // Models
 // ---------------------------------------------------------------------------
@@ -126,9 +133,10 @@ model Match {
   balls         Ball[]
   predictions   Prediction[]
   chatMessages  ChatMessage[]
-  simulatorLock    SimulatorLock?
-  outboxEvents     OutboxEvent[]
-  inningsSummaries InningsSummary[]
+  simulatorLock        SimulatorLock?
+  outboxEvents         OutboxEvent[]
+  inningsSummaries     InningsSummary[]
+  pushNotificationJobs PushNotificationJob[]
 
   @@index([status, createdAt])
   @@map("matches")
@@ -270,6 +278,35 @@ model PushSubscription {
   @@index([userId, enabled])
   @@index([matchId, enabled])
   @@map("push_subscriptions")
+}
+
+// Durable, multi-instance-safe job queue and deduplication ledger for Web Push alerts.
+// Unique constraint on (match_id, seq, notification_type) guarantees at most one logical
+// notification across concurrent API instances, retries, and process restarts.
+model PushNotificationJob {
+  id                       String        @id @default(uuid()) @db.Uuid
+  matchId                  String        @map("match_id") @db.Uuid
+  seq                      Int
+  notificationType         String        @default("wicket") @map("notification_type") @db.VarChar(32)
+  payload                  Json
+  status                   PushJobStatus @default(pending)
+  attempts                 Int           @default(0)
+  maxAttempts              Int           @default(3) @map("max_attempts")
+  workerId                 String?       @map("worker_id") @db.VarChar(128)
+  leaseExpiresAt           DateTime?     @map("lease_expires_at")
+  nextAttemptAt            DateTime      @default(now()) @map("next_attempt_at")
+  lastError                String?       @map("last_error") @db.Text
+  deliveredSubscriptionIds String[]      @default([]) @map("delivered_subscription_ids")
+  sentAt                   DateTime?     @map("sent_at")
+  createdAt                DateTime      @default(now()) @map("created_at")
+  updatedAt                DateTime      @updatedAt @map("updated_at")
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@unique([matchId, seq, notificationType])
+  @@index([status, nextAttemptAt])
+  @@index([status, leaseExpiresAt])
+  @@map("push_notification_jobs")
 }
 
 // Database-backed lease lock preventing duplicate simulator ticks across

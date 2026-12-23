@@ -4,6 +4,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { createAppBundle } from '../src/app.js';
 import { getEnv } from '../src/config/env.js';
 import type {
+  ClaimPushJobsInput,
+  EnqueuePushJobInput,
+  PushJobRepository,
+  StoredPushNotificationJob,
+} from '../src/push/push.job.repository.js';
+import type {
   PushSubscriptionRepository,
   StoredPushSubscription,
   UpsertPushSubscriptionInput,
@@ -78,6 +84,185 @@ class InMemoryPushSubscriptionRepository implements PushSubscriptionRepository {
   }
 }
 
+/**
+ * Isolated in-memory mirror of `PrismaPushJobRepository` enforcing the exact same
+ * UNIQUE(matchId, seq, notificationType), atomic claim semantics, lease expiry,
+ * workerId fencing, and partial delivery tracking across concurrent workers/instances.
+ */
+class InMemoryPushJobRepository implements PushJobRepository {
+  public readonly jobs: StoredPushNotificationJob[] = [];
+
+  async enqueueJob(input: EnqueuePushJobInput): Promise<{ readonly created: boolean }> {
+    const duplicate = this.jobs.some(
+      (j) =>
+        j.matchId === input.matchId &&
+        j.seq === input.seq &&
+        j.notificationType === input.notificationType,
+    );
+    if (duplicate) {
+      return { created: false };
+    }
+    const now = new Date();
+    this.jobs.push({
+      id: randomUUID(),
+      matchId: input.matchId,
+      seq: input.seq,
+      notificationType: input.notificationType,
+      payload: input.payload,
+      status: 'pending',
+      attempts: 0,
+      maxAttempts: input.maxAttempts,
+      workerId: null,
+      leaseExpiresAt: null,
+      nextAttemptAt: new Date(0),
+      lastError: null,
+      deliveredSubscriptionIds: [],
+      sentAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return { created: true };
+  }
+
+  async claimNextJobs(input: ClaimPushJobsInput): Promise<StoredPushNotificationJob[]> {
+    const now = input.now ?? new Date();
+    const nowMs = now.getTime();
+    const leaseExpiresAt = new Date(nowMs + input.leaseDurationMs);
+
+    // Fail any crashed processing job whose lease expired after exhausting max attempts.
+    for (let i = 0; i < this.jobs.length; i += 1) {
+      const job = this.jobs[i];
+      if (
+        job &&
+        job.status === 'processing' &&
+        job.leaseExpiresAt !== null &&
+        job.leaseExpiresAt.getTime() <= nowMs &&
+        job.attempts >= job.maxAttempts
+      ) {
+        this.jobs[i] = {
+          ...job,
+          status: 'failed',
+          lastError: job.lastError ?? 'Worker lease expired after max attempts.',
+          workerId: null,
+          leaseExpiresAt: null,
+          updatedAt: now,
+        };
+      }
+    }
+
+    const candidates = this.jobs
+      .filter(
+        (j) =>
+          (j.status === 'pending' && j.nextAttemptAt.getTime() <= nowMs) ||
+          (j.status === 'processing' &&
+            j.leaseExpiresAt !== null &&
+            j.leaseExpiresAt.getTime() <= nowMs &&
+            j.attempts < j.maxAttempts),
+      )
+      .sort((a, b) => a.nextAttemptAt.getTime() - b.nextAttemptAt.getTime() || a.seq - b.seq)
+      .slice(0, input.limit);
+
+    const claimed: StoredPushNotificationJob[] = [];
+    for (const c of candidates) {
+      const idx = this.jobs.findIndex((j) => j.id === c.id);
+      const current = this.jobs[idx];
+      if (!current) continue;
+      const updated: StoredPushNotificationJob = {
+        ...current,
+        status: 'processing',
+        workerId: input.workerId,
+        leaseExpiresAt,
+        attempts: current.attempts + 1,
+        updatedAt: now,
+      };
+      this.jobs[idx] = updated;
+      claimed.push({
+        ...updated,
+        deliveredSubscriptionIds: [...updated.deliveredSubscriptionIds],
+      });
+    }
+    return claimed;
+  }
+
+  async recordDeliveredSubscription(
+    jobId: string,
+    workerId: string,
+    subscriptionId: string,
+  ): Promise<void> {
+    const idx = this.jobs.findIndex(
+      (j) => j.id === jobId && j.status === 'processing' && j.workerId === workerId,
+    );
+    const current = this.jobs[idx];
+    if (!current) return;
+    if (!current.deliveredSubscriptionIds.includes(subscriptionId)) {
+      this.jobs[idx] = {
+        ...current,
+        deliveredSubscriptionIds: [...current.deliveredSubscriptionIds, subscriptionId],
+        updatedAt: new Date(),
+      };
+    }
+  }
+
+  async markSent(jobId: string, workerId: string): Promise<boolean> {
+    const idx = this.jobs.findIndex(
+      (j) => j.id === jobId && j.status === 'processing' && j.workerId === workerId,
+    );
+    const current = this.jobs[idx];
+    if (!current) return false;
+    const now = new Date();
+    this.jobs[idx] = {
+      ...current,
+      status: 'sent',
+      workerId: null,
+      leaseExpiresAt: null,
+      lastError: null,
+      sentAt: now,
+      updatedAt: now,
+    };
+    return true;
+  }
+
+  async scheduleRetry(
+    jobId: string,
+    workerId: string,
+    nextAttemptAt: Date,
+    errorMessage: string,
+  ): Promise<boolean> {
+    const idx = this.jobs.findIndex(
+      (j) => j.id === jobId && j.status === 'processing' && j.workerId === workerId,
+    );
+    const current = this.jobs[idx];
+    if (!current) return false;
+    this.jobs[idx] = {
+      ...current,
+      status: 'pending',
+      workerId: null,
+      leaseExpiresAt: null,
+      nextAttemptAt,
+      lastError: errorMessage.slice(0, 500),
+      updatedAt: new Date(),
+    };
+    return true;
+  }
+
+  async markFailed(jobId: string, workerId: string, errorMessage: string): Promise<boolean> {
+    const idx = this.jobs.findIndex(
+      (j) => j.id === jobId && j.status === 'processing' && j.workerId === workerId,
+    );
+    const current = this.jobs[idx];
+    if (!current) return false;
+    this.jobs[idx] = {
+      ...current,
+      status: 'failed',
+      workerId: null,
+      leaseExpiresAt: null,
+      lastError: errorMessage.slice(0, 500),
+      updatedAt: new Date(),
+    };
+    return true;
+  }
+}
+
 const TEST_ENV = {
   ...getEnv(),
   JWT_SECRET: 'test-jwt-secret-key-at-least-32-chars-long!!',
@@ -88,6 +273,12 @@ const TEST_ENV = {
     'BTestVapidPublicKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ',
   VAPID_PRIVATE_KEY: 'test-vapid-private-key-never-exposed-to-client',
   VAPID_SUBJECT: 'mailto:alerts@krikbuzz.example',
+};
+
+const TEST_VAPID = {
+  publicKey: TEST_ENV.VAPID_PUBLIC_KEY,
+  privateKey: TEST_ENV.VAPID_PRIVATE_KEY,
+  subject: TEST_ENV.VAPID_SUBJECT,
 };
 
 function makeBall(overrides: Partial<StoredBallRecord> = {}): StoredBallRecord {
@@ -120,6 +311,7 @@ function buildTestHarness() {
   const simLock = new InMemorySimulatorLock();
   const outboxRepo = new InMemoryOutboxRepository();
   const pushRepo = new InMemoryPushSubscriptionRepository();
+  const pushJobRepo = new InMemoryPushJobRepository();
   const sent: { endpoint: string; payload: string }[] = [];
   const pushSender: PushSender = {
     sendNotification: vi.fn(async (sub, payloadJson) => {
@@ -133,10 +325,11 @@ function buildTestHarness() {
     simulatorLock: simLock,
     outboxRepository: outboxRepo,
     pushRepository: pushRepo,
+    pushJobRepository: pushJobRepo,
     pushSender,
   });
 
-  return { bundle, simRepo, pushRepo, pushSender, sent };
+  return { bundle, simRepo, pushRepo, pushJobRepo, pushSender, sent };
 }
 
 async function signupUser(
@@ -156,7 +349,7 @@ async function signupUser(
   };
 }
 
-describe('Phase 9 — Wicket Push Notifications API & Service', () => {
+describe('Phase 9 — Durable Wicket Push Notifications API & Multi-Instance Deduplication', () => {
   const validSubPayload = {
     endpoint: 'https://fcm.googleapis.com/fcm/send/device-alpha',
     keys: {
@@ -216,7 +409,6 @@ describe('Phase 9 — Wicket Push Notifications API & Service', () => {
     expect(sub1.status).toBe(201);
     expect(sub1.body.subscription.matchId).toBe(demoMatch.id);
 
-    // Duplicate endpoint from same user updates instead of duplicating.
     const sub2 = await request(bundle.app)
       .post('/api/push/subscribe')
       .set('Authorization', `Bearer ${alice.token}`)
@@ -297,8 +489,9 @@ describe('Phase 9 — Wicket Push Notifications API & Service', () => {
     expect(res.status).toBe(404);
   });
 
-  it('sends verified wicket payloads, ignores retired_hurt, and deduplicates (matchId, seq)', async () => {
+  it('deduplicates duplicate wicket events durably, ignores retired_hurt, and marks sent only after acceptance', async () => {
     const pushRepo = new InMemoryPushSubscriptionRepository();
+    const jobRepo = new InMemoryPushJobRepository();
     await pushRepo.upsertForUser({
       userId: 'u1',
       matchId: 'match-demo-uuid',
@@ -308,31 +501,26 @@ describe('Phase 9 — Wicket Push Notifications API & Service', () => {
       enabled: true,
     });
     const sendNotification = vi.fn(async () => undefined);
-    const service = new PushNotificationService(
-      pushRepo,
-      {
-        publicKey: TEST_ENV.VAPID_PUBLIC_KEY,
-        privateKey: TEST_ENV.VAPID_PRIVATE_KEY,
-        subject: TEST_ENV.VAPID_SUBJECT,
-      },
-      { sendNotification },
-    );
+    const service = new PushNotificationService(pushRepo, jobRepo, TEST_VAPID, {
+      sendNotification,
+    });
 
-    // Non-wicket ignored
-    const nonWicket = await service.dispatchForDelivery(
-      makeBall({ seq: 1, isWicket: false, wicketType: null }),
-      'demo',
-    );
-    expect(nonWicket).toEqual({ sent: 0, removed: 0, failed: 0 });
+    // Non-wicket and retired_hurt create zero jobs
+    expect(
+      await service.dispatchForDelivery(
+        makeBall({ seq: 1, isWicket: false, wicketType: null }),
+        'demo',
+      ),
+    ).toMatchObject({ claimed: 0, sent: 0 });
+    expect(
+      await service.dispatchForDelivery(
+        makeBall({ seq: 2, isWicket: true, wicketType: 'retired_hurt' }),
+        'demo',
+      ),
+    ).toMatchObject({ claimed: 0, sent: 0 });
+    expect(jobRepo.jobs).toHaveLength(0);
 
-    // retired_hurt ignored (non-dismissal)
-    const retired = await service.dispatchForDelivery(
-      makeBall({ seq: 2, isWicket: true, wicketType: 'retired_hurt' }),
-      'demo',
-    );
-    expect(retired).toEqual({ sent: 0, removed: 0, failed: 0 });
-
-    // Real wicket sent with verified batter/bowler info
+    // Real wicket creates 1 job and delivers once
     const wicketBall = makeBall({
       seq: 3,
       isWicket: true,
@@ -340,31 +528,225 @@ describe('Phase 9 — Wicket Push Notifications API & Service', () => {
       dismissedBatter: 'V. Nair',
       bowler: 'R. Patel',
     });
-    const firstSend = await service.dispatchForDelivery(wicketBall, 'demo');
-    expect(firstSend).toEqual({ sent: 1, removed: 0, failed: 0 });
+    const first = await service.dispatchForDelivery(wicketBall, 'demo');
+    expect(first).toEqual({ claimed: 1, sent: 1, removed: 0, retried: 0, failed: 0 });
+    expect(jobRepo.jobs).toHaveLength(1);
+    expect(jobRepo.jobs[0]?.status).toBe('sent');
+    expect(jobRepo.jobs[0]?.sentAt).not.toBeNull();
+
+    // Duplicate delivery event for same (matchId, seq, 'wicket') is rejected by unique constraint
+    const duplicate = await service.dispatchForDelivery(wicketBall, 'demo');
+    expect(duplicate).toEqual({ claimed: 0, sent: 0, removed: 0, retried: 0, failed: 0 });
     expect(sendNotification).toHaveBeenCalledTimes(1);
+
     const firstCall = sendNotification.mock.calls[0] as unknown as [StoredPushSubscription, string];
-    const parsedPayload = JSON.parse(firstCall[1]) as {
+    const parsed = JSON.parse(firstCall[1]) as {
       title: string;
       body: string;
       url: string;
       seq: number;
-      matchId: string;
     };
-    expect(parsedPayload.title).toContain('WICKET');
-    expect(parsedPayload.body).toContain('V. Nair');
-    expect(parsedPayload.body).toContain('R. Patel');
-    expect(parsedPayload.url).toBe('/match/demo');
-    expect(parsedPayload.seq).toBe(3);
-
-    // Duplicate (matchId, seq) suppressed
-    const duplicate = await service.dispatchForDelivery(wicketBall, 'demo');
-    expect(duplicate).toEqual({ sent: 0, removed: 0, failed: 0 });
-    expect(sendNotification).toHaveBeenCalledTimes(1);
+    expect(parsed.title).toContain('WICKET');
+    expect(parsed.body).toContain('V. Nair');
+    expect(parsed.body).toContain('R. Patel');
+    expect(parsed.url).toBe('/match/demo');
+    expect(parsed.seq).toBe(3);
   });
 
-  it('removes expired subscriptions (410/404) and retries transient errors within bound', async () => {
+  it('prevents two concurrent workers from independently sending the same logical notification', async () => {
     const pushRepo = new InMemoryPushSubscriptionRepository();
+    const jobRepo = new InMemoryPushJobRepository();
+    await pushRepo.upsertForUser({
+      userId: 'u1',
+      matchId: 'match-demo-uuid',
+      endpoint: 'https://push.example.com/concurrent-user',
+      p256dh: 'BOr4c7k6aExamplePublicKeyValue1234567890abcdef',
+      auth: 'authSecret123456',
+      enabled: true,
+    });
+
+    const sendNotification = vi.fn(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    const workerA = new PushNotificationService(
+      pushRepo,
+      jobRepo,
+      TEST_VAPID,
+      { sendNotification },
+      { workerId: 'worker-a' },
+    );
+    const workerB = new PushNotificationService(
+      pushRepo,
+      jobRepo,
+      TEST_VAPID,
+      { sendNotification },
+      { workerId: 'worker-b' },
+    );
+
+    const wicket = makeBall({ seq: 42 });
+    await workerA.enqueueWicketJob(wicket, 'demo');
+
+    const [resA, resB] = await Promise.all([workerA.processPending(), workerB.processPending()]);
+    expect(resA.claimed + resB.claimed).toBe(1);
+    expect(resA.sent + resB.sent).toBe(1);
+    expect(sendNotification).toHaveBeenCalledTimes(1);
+    expect(jobRepo.jobs[0]?.status).toBe('sent');
+  });
+
+  it('deduplicates across two independent API instances sharing the same database repositories', async () => {
+    const userRepo = new InMemoryUserRepository();
+    const simRepo = new InMemorySimulatorRepository();
+    const simLock = new InMemorySimulatorLock();
+    const outboxRepo = new InMemoryOutboxRepository();
+    const pushRepo = new InMemoryPushSubscriptionRepository();
+    const pushJobRepo = new InMemoryPushJobRepository();
+
+    const demoMatch = await simRepo.createMatch({
+      slug: 'demo',
+      name: 'Demo Match',
+      homeTeam: 'Mumbai',
+      awayTeam: 'Bengaluru',
+      oversPerInnings: 20,
+      maxWickets: 10,
+    });
+
+    await pushRepo.upsertForUser({
+      userId: 'u-multi',
+      matchId: demoMatch.id,
+      endpoint: 'https://push.example.com/multi-instance-device',
+      p256dh: 'BOr4c7k6aExamplePublicKeyValue1234567890abcdef',
+      auth: 'authSecret123456',
+      enabled: true,
+    });
+
+    const sharedSender: PushSender = {
+      sendNotification: vi.fn(async () => undefined),
+    };
+
+    const instance1 = createAppBundle(TEST_ENV, {
+      userRepository: userRepo,
+      simulatorRepository: simRepo,
+      simulatorLock: simLock,
+      outboxRepository: outboxRepo,
+      pushRepository: pushRepo,
+      pushJobRepository: pushJobRepo,
+      pushSender: sharedSender,
+    });
+    const instance2 = createAppBundle(TEST_ENV, {
+      userRepository: userRepo,
+      simulatorRepository: simRepo,
+      simulatorLock: simLock,
+      outboxRepository: outboxRepo,
+      pushRepository: pushRepo,
+      pushJobRepository: pushJobRepo,
+      pushSender: sharedSender,
+    });
+
+    const wicket = makeBall({ matchId: demoMatch.id, seq: 7 });
+    const [r1, r2] = await Promise.all([
+      instance1.pushService?.dispatchForDelivery(wicket, 'demo'),
+      instance2.pushService?.dispatchForDelivery(wicket, 'demo'),
+    ]);
+
+    expect((r1?.sent ?? 0) + (r2?.sent ?? 0)).toBe(1);
+    expect(sharedSender.sendNotification).toHaveBeenCalledTimes(1);
+    expect(pushJobRepo.jobs).toHaveLength(1);
+    expect(pushJobRepo.jobs[0]?.status).toBe('sent');
+  });
+
+  it('recovers crashed worker leases, fences stale workers, and fails expired jobs over maxAttempts', async () => {
+    const pushRepo = new InMemoryPushSubscriptionRepository();
+    const jobRepo = new InMemoryPushJobRepository();
+    await pushRepo.upsertForUser({
+      userId: 'u-crash',
+      matchId: 'match-demo-uuid',
+      endpoint: 'https://push.example.com/crash-device',
+      p256dh: 'BOr4c7k6aExamplePublicKeyValue1234567890abcdef',
+      auth: 'authSecret123456',
+      enabled: true,
+    });
+
+    const t0 = new Date('2026-12-23T10:00:00.000Z');
+    await jobRepo.enqueueJob({
+      matchId: 'match-demo-uuid',
+      seq: 55,
+      notificationType: 'wicket',
+      payload: {
+        title: 'Krikbuzz Live — WICKET!',
+        body: 'Test wicket',
+        matchId: 'match-demo-uuid',
+        url: '/match/demo',
+        seq: 55,
+        timestamp: t0.toISOString(),
+      },
+      maxAttempts: 2,
+    });
+
+    // Worker A claims job and crashes before completing (lease expires in 5s).
+    const claimedA = await jobRepo.claimNextJobs({
+      workerId: 'crashed-worker-a',
+      limit: 10,
+      leaseDurationMs: 5_000,
+      now: t0,
+    });
+    expect(claimedA).toHaveLength(1);
+    expect(jobRepo.jobs[0]?.status).toBe('processing');
+
+    // Before lease expiry, Worker B cannot steal it.
+    const tooEarly = await jobRepo.claimNextJobs({
+      workerId: 'worker-b',
+      limit: 10,
+      leaseDurationMs: 5_000,
+      now: new Date(t0.getTime() + 4_000),
+    });
+    expect(tooEarly).toHaveLength(0);
+
+    // After lease expiry, Worker B reclaims and succeeds; stale Worker A is fenced out.
+    const sendNotification = vi.fn(async () => undefined);
+    const workerB = new PushNotificationService(
+      pushRepo,
+      jobRepo,
+      TEST_VAPID,
+      { sendNotification },
+      { workerId: 'worker-b', leaseDurationMs: 5_000, maxAttempts: 2 },
+    );
+    const recovered = await workerB.processPending(new Date(t0.getTime() + 6_000));
+    expect(recovered).toEqual({ claimed: 1, sent: 1, removed: 0, retried: 0, failed: 0 });
+    expect(jobRepo.jobs[0]?.status).toBe('sent');
+    expect(await jobRepo.markFailed(claimedA[0]?.id ?? '', 'crashed-worker-a', 'stale')).toBe(
+      false,
+    );
+
+    // Also verify a job crashed at maxAttempts is marked failed instead of looping forever.
+    await jobRepo.enqueueJob({
+      matchId: 'match-demo-uuid',
+      seq: 56,
+      notificationType: 'wicket',
+      payload: { seq: 56 },
+      maxAttempts: 1,
+    });
+    await jobRepo.claimNextJobs({
+      workerId: 'crashed-max',
+      limit: 10,
+      leaseDurationMs: 5_000,
+      now: t0,
+    });
+    const afterExpiry = await workerB.processPending(new Date(t0.getTime() + 6_000));
+    expect(afterExpiry.claimed).toBe(0);
+    expect(jobRepo.jobs.find((j) => j.seq === 56)?.status).toBe('failed');
+  });
+
+  it('retries temporary provider failures without marking sent early, skips already-delivered devices, and removes expired (410) devices', async () => {
+    const pushRepo = new InMemoryPushSubscriptionRepository();
+    const jobRepo = new InMemoryPushJobRepository();
+    const goodSub = await pushRepo.upsertForUser({
+      userId: 'u-good',
+      matchId: 'match-demo-uuid',
+      endpoint: 'https://push.example.com/good',
+      p256dh: 'BOr4c7k6aExamplePublicKeyValue1234567890abcdef',
+      auth: 'authSecret123456',
+      enabled: true,
+    });
     await pushRepo.upsertForUser({
       userId: 'u-expired',
       matchId: 'match-demo-uuid',
@@ -382,12 +764,16 @@ describe('Phase 9 — Wicket Push Notifications API & Service', () => {
       enabled: true,
     });
 
+    let goodCount = 0;
     let flakyAttempts = 0;
     const sender: PushSender = {
       sendNotification: vi.fn(async (sub) => {
+        if (sub.endpoint.endsWith('/good')) {
+          goodCount += 1;
+          return;
+        }
         if (sub.endpoint.endsWith('/expired')) {
-          const err = Object.assign(new Error('Gone'), { statusCode: 410 });
-          throw err;
+          throw Object.assign(new Error('Gone'), { statusCode: 410 });
         }
         flakyAttempts += 1;
         if (flakyAttempts === 1) {
@@ -396,22 +782,62 @@ describe('Phase 9 — Wicket Push Notifications API & Service', () => {
       }),
     };
 
+    const service = new PushNotificationService(pushRepo, jobRepo, TEST_VAPID, sender, {
+      maxAttempts: 3,
+      backoffBaseMs: 1_000,
+      backoffMaxMs: 5_000,
+    });
+
+    const t0 = new Date('2026-12-23T11:00:00.000Z');
+    const attempt1 = await service.dispatchForDelivery(makeBall({ seq: 10 }), 'demo', t0);
+    expect(attempt1).toEqual({ claimed: 1, sent: 1, removed: 1, retried: 1, failed: 0 });
+    expect(jobRepo.jobs[0]?.status).toBe('pending');
+    expect(jobRepo.jobs[0]?.sentAt).toBeNull();
+    expect(jobRepo.jobs[0]?.deliveredSubscriptionIds).toContain(goodSub.id);
+    expect(pushRepo.rows.some((r) => r.endpoint.endsWith('/expired'))).toBe(false);
+
+    // Retry after backoff window: good device is NOT re-sent; flaky device succeeds and job marks sent.
+    const attempt2 = await service.processPending(new Date(t0.getTime() + 10_000));
+    expect(attempt2).toEqual({ claimed: 1, sent: 1, removed: 0, retried: 0, failed: 0 });
+    expect(goodCount).toBe(1);
+    expect(flakyAttempts).toBe(2);
+    expect(jobRepo.jobs[0]?.status).toBe('sent');
+    expect(jobRepo.jobs[0]?.sentAt).not.toBeNull();
+  });
+
+  it('transitions job to failed when provider keeps failing past maxAttempts', async () => {
+    const pushRepo = new InMemoryPushSubscriptionRepository();
+    const jobRepo = new InMemoryPushJobRepository();
+    await pushRepo.upsertForUser({
+      userId: 'u-down',
+      matchId: 'match-demo-uuid',
+      endpoint: 'https://push.example.com/down',
+      p256dh: 'BOr4c7k6aExamplePublicKeyValue1234567890abcdef',
+      auth: 'authSecret123456',
+      enabled: true,
+    });
+
     const service = new PushNotificationService(
       pushRepo,
+      jobRepo,
+      TEST_VAPID,
       {
-        publicKey: TEST_ENV.VAPID_PUBLIC_KEY,
-        privateKey: TEST_ENV.VAPID_PRIVATE_KEY,
-        subject: TEST_ENV.VAPID_SUBJECT,
+        sendNotification: vi.fn(async () => {
+          throw new Error('Gateway timeout');
+        }),
       },
-      sender,
-      { maxAttempts: 2 },
+      { maxAttempts: 2, backoffBaseMs: 500 },
     );
 
-    const outcome = await service.dispatchForDelivery(makeBall({ seq: 10 }), 'demo');
-    expect(outcome).toEqual({ sent: 1, removed: 1, failed: 0 });
-    expect(flakyAttempts).toBe(2);
-    expect(pushRepo.rows.some((r) => r.endpoint.endsWith('/expired'))).toBe(false);
-    expect(pushRepo.rows.some((r) => r.endpoint.endsWith('/flaky'))).toBe(true);
+    const t0 = new Date('2026-12-23T12:00:00.000Z');
+    const a1 = await service.dispatchForDelivery(makeBall({ seq: 99 }), 'demo', t0);
+    expect(a1.retried).toBe(1);
+    expect(jobRepo.jobs[0]?.status).toBe('pending');
+
+    const a2 = await service.processPending(new Date(t0.getTime() + 5_000));
+    expect(a2.failed).toBe(1);
+    expect(jobRepo.jobs[0]?.status).toBe('failed');
+    expect(jobRepo.jobs[0]?.sentAt).toBeNull();
   });
 
   it('keeps simulator delivery persistence non-blocked even when push sender fails', async () => {
@@ -420,6 +846,7 @@ describe('Phase 9 — Wicket Push Notifications API & Service', () => {
     const simLock = new InMemorySimulatorLock();
     const outboxRepo = new InMemoryOutboxRepository();
     const pushRepo = new InMemoryPushSubscriptionRepository();
+    const pushJobRepo = new InMemoryPushJobRepository();
 
     const demoMatch = await simRepo.createMatch({
       slug: 'demo',
@@ -451,10 +878,10 @@ describe('Phase 9 — Wicket Push Notifications API & Service', () => {
       simulatorLock: simLock,
       outboxRepository: outboxRepo,
       pushRepository: pushRepo,
+      pushJobRepository: pushJobRepo,
       pushSender: failingSender,
     });
 
-    // Simulate a few deliveries; none may throw even if push rejects.
     const sim = bundle.simulatorService;
     expect(sim).not.toBeNull();
     if (!sim) throw new Error('Expected simulatorService to be initialized');
