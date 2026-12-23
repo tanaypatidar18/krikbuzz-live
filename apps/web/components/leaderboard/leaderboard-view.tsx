@@ -2,11 +2,12 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { RefreshCw, Trophy } from 'lucide-react';
-import { leaderboardUpdateEventSchema, type LeaderboardEntry } from '@krikbuzz/shared';
+import type { LeaderboardEntry } from '@krikbuzz/shared';
+import { useMatchRealtimeEvents } from '@/hooks/use-match-realtime-events';
 import { fetchCurrentUser } from '@/lib/api/auth';
-import { getWebSocketBaseUrl } from '@/lib/api/matches';
 import { fetchLeaderboardApi } from '@/lib/api/predictions';
 import { cn } from '@/lib/cn';
+import { ConnectionStatusBadge } from '@/components/match/connection-indicator';
 import {
   Button,
   ButtonLink,
@@ -58,36 +59,19 @@ export function LeaderboardView() {
   useEffect(() => {
     const controller = new AbortController();
     void load(controller.signal);
-
-    let ws: WebSocket | null = null;
-    try {
-      ws = new WebSocket(
-        `${getWebSocketBaseUrl()}?matchId=${encodeURIComponent(MATCH_ID)}&since=0`,
-      );
-      ws.onmessage = (event) => {
-        if (typeof event.data !== 'string') return;
-        try {
-          const parsed = leaderboardUpdateEventSchema.safeParse(JSON.parse(event.data));
-          if (parsed.success) {
-            setEntries(parsed.data.entries);
-            setError(null);
-          }
-        } catch {
-          // Ignore malformed event
-        }
-      };
-    } catch {
-      // HTTP remains authoritative
-    }
-
     return () => {
       controller.abort();
-      if (ws) {
-        ws.onclose = null;
-        ws.close();
-      }
     };
   }, [load]);
+
+  const { connectionState, reconnectNow } = useMatchRealtimeEvents({
+    matchId: MATCH_ID,
+    onLeaderboardUpdate: (event) => {
+      setEntries(event.entries);
+      setError(null);
+    },
+    onReconnect: () => load(),
+  });
 
   const podium = entries.slice(0, 3);
   const currentUserEntry = currentUserId
@@ -110,6 +94,7 @@ export function LeaderboardView() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <ConnectionStatusBadge state={connectionState} />
           {currentUserEntry ? (
             <StatusBadge tone="accent">Your Rank: #{currentUserEntry.rank}</StatusBadge>
           ) : null}
@@ -118,7 +103,10 @@ export function LeaderboardView() {
             variant="secondary"
             size="sm"
             leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
-            onClick={() => void load()}
+            onClick={() => {
+              void load();
+              reconnectNow();
+            }}
           >
             Refresh
           </Button>

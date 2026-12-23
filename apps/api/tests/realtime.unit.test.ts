@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ballBroadcastEventSchema, type BallBroadcastEvent } from '@krikbuzz/shared';
 import { OutboxPublisher } from '../src/realtime/outbox.publisher.js';
+import { compareOutboxRecords } from '../src/realtime/outbox.repository.js';
 import {
   calculateBackoffDelayMs,
   deriveAggregateRedisStatus,
@@ -184,6 +185,48 @@ describe('Phase 5 — Realtime unit tests', () => {
     expect(deriveAggregateRedisStatus('error', 'ready')).toBe('error');
     expect(deriveAggregateRedisStatus('reconnecting', 'error')).toBe('error');
     expect(deriveAggregateRedisStatus('disabled', 'disabled')).toBe('disabled');
+  });
+
+  it('orders same-sequence prediction_result deterministically before leaderboard_update', async () => {
+    const outbox = new InMemoryOutboxRepository();
+    const matchId = '00000000-0000-0000-0000-000000000001';
+    const ts = '2026-12-23T00:00:00.000Z';
+
+    // Intentionally enqueue leaderboard_update BEFORE prediction_result with identical seq (1001).
+    outbox.enqueue(matchId, 1001, 'leaderboard_update', {
+      type: 'leaderboard_update',
+      matchId,
+      innings: 1,
+      over: 1,
+      entries: [],
+      timestamp: ts,
+    });
+    outbox.enqueue(matchId, 1001, 'prediction_result', {
+      type: 'prediction_result',
+      matchId,
+      innings: 1,
+      over: 1,
+      actualRuns: 8,
+      winningBucket: '6-10',
+      scoredCount: 2,
+      timestamp: ts,
+    });
+    outbox.enqueue(matchId, 6, 'ball', makeEvent(6));
+
+    const pending = await outbox.fetchPending(10);
+    expect(pending.map((r) => `${r.eventType}:${r.seq}`)).toEqual([
+      'ball:6',
+      'prediction_result:1001',
+      'leaderboard_update:1001',
+    ]);
+
+    // Verify comparator directly regardless of input order
+    const reversed = [...pending].reverse().sort(compareOutboxRecords);
+    expect(reversed.map((r) => r.eventType)).toEqual([
+      'ball',
+      'prediction_result',
+      'leaderboard_update',
+    ]);
   });
 
   it('retries failed outbox rows and marks failed after maxAttempts', async () => {

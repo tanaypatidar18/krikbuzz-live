@@ -74,7 +74,21 @@ Delivered on the existing `/ws?matchId=<id>&since=<seq>` room channel (`krikbuzz
 - `prediction_result`: `{ type, matchId, innings, over, actualRuns, winningBucket, scoredCount, timestamp }`
 - `leaderboard_update`: `{ type, matchId, innings, over, entries, timestamp }`
 
-Scoring events are persisted in `outbox_events` inside the scoring transaction using `seq = innings * 1000 + over` for durability and idempotency.
+Scoring events are persisted in `outbox_events` inside the scoring transaction using `seq = innings * 1000 + over` for per-over uniqueness within each `eventType`.
+
+Deterministic outbox ordering (`compareOutboxRecords` in `outbox.repository.ts`, no migration required):
+
+- `matchId` ascending → `seq` ascending → domain priority (`ball` → `prediction_result` → `leaderboard_update` → `prediction_update`) → `createdAt` ascending → `eventType` ascending → `id` ascending.
+- Guarantees `prediction_result` always drains deterministically before `leaderboard_update` when both share `seq = innings * 1000 + over`.
+
+### Frontend Automatic Reconnection & HTTP Reconciliation
+
+`apps/web/hooks/use-match-realtime-events.ts` powers `/predictions` and `/leaderboard`:
+
+- Automatic WebSocket reconnect with exponential backoff + jitter (max 6 attempts, reset on open).
+- On every reconnection, switches to `recovering`, triggers HTTP reconciliation (`GET .../predictions/results`, `.../predictions/me`, `.../leaderboard`), and returns to `connected`.
+- Deduplicates repeated non-ball events using bounded event-identity keys (`buildRealtimeEventKey`).
+- Cleans up sockets, timers, and listeners on unmount.
 
 ## 8. Database Migration & Testing
 
@@ -86,4 +100,16 @@ pnpm test
 pnpm test:e2e
 ```
 
-Live PostgreSQL concurrency tests (`apps/api/tests/predictions.db.test.ts`) run only when an isolated `TEST_DATABASE_URL` is configured.
+### Isolated Test Database Setup (`TEST_DATABASE_URL`)
+
+Live PostgreSQL concurrency, row-lock (`FOR UPDATE`), unique constraint, and idempotent scoring tests (`apps/api/tests/predictions.db.test.ts` and the live block in `apps/api/tests/db.constraints.test.ts`) **never** run against the production Supabase database. They run only when `TEST_DATABASE_URL` is set:
+
+1. Provision a dedicated, empty disposable PostgreSQL database (for example: local Docker `docker compose up -d postgres`, a separate free Supabase test project, or a Neon branch).
+2. Apply migrations to that isolated database:
+   ```bash
+   DATABASE_URL="<TEST_DATABASE_URL>" DIRECT_URL="<TEST_DATABASE_URL>" pnpm db:migrate:deploy
+   ```
+3. Set `TEST_DATABASE_URL` in your shell or `.env` (never commit `.env`):
+   ```bash
+   TEST_DATABASE_URL="<isolated-postgres-connection-string>" pnpm --filter @krikbuzz/api test
+   ```

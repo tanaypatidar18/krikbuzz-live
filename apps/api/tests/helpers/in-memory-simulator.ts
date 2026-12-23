@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { RealtimeEvent } from '@krikbuzz/shared';
-import type {
-  OutboxRepository,
-  PendingOutboxRecord,
+import {
+  compareOutboxRecords,
+  type OutboxRepository,
+  type PendingOutboxRecord,
 } from '../../src/realtime/outbox.repository.js';
 import { toBallBroadcastEvent } from '../../src/realtime/realtime.bus.js';
 import {
@@ -62,6 +63,7 @@ interface StoredOutboxRow {
   lastError: string | null;
   nextAttemptAt: Date;
   publishedAt: Date | null;
+  createdAt: Date;
 }
 
 export class InMemoryOutboxRepository implements OutboxRepository {
@@ -83,6 +85,7 @@ export class InMemoryOutboxRepository implements OutboxRepository {
       lastError: null,
       nextAttemptAt: new Date(0),
       publishedAt: null,
+      createdAt: new Date(),
     });
   }
 
@@ -98,8 +101,6 @@ export class InMemoryOutboxRepository implements OutboxRepository {
     const now = Date.now();
     return this.rows
       .filter((r) => r.status === 'pending' && r.nextAttemptAt.getTime() <= now)
-      .sort((a, b) => a.matchId.localeCompare(b.matchId) || a.seq - b.seq)
-      .slice(0, limit)
       .map((r) => ({
         id: r.id,
         matchId: r.matchId,
@@ -107,7 +108,10 @@ export class InMemoryOutboxRepository implements OutboxRepository {
         eventType: r.eventType,
         payload: r.payload,
         attempts: r.attempts,
-      }));
+        createdAt: r.createdAt,
+      }))
+      .sort(compareOutboxRecords)
+      .slice(0, limit);
   }
 
   async countPending(): Promise<number> {

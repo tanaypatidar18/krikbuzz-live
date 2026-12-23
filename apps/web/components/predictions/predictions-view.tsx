@@ -1,15 +1,12 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import {
-  leaderboardUpdateEventSchema,
-  predictionResultEventSchema,
-  predictionUpdateEventSchema,
-  type LeaderboardEntry,
-  type PredictionBucket,
-  type PredictionRecordResponse,
+import type {
+  LeaderboardEntry,
+  PredictionBucket,
+  PredictionRecordResponse,
 } from '@krikbuzz/shared';
-import { getWebSocketBaseUrl } from '@/lib/api/matches';
+import { useMatchRealtimeEvents } from '@/hooks/use-match-realtime-events';
 import {
   fetchLeaderboardApi,
   fetchMatchPredictionContext,
@@ -21,6 +18,7 @@ import {
 } from '@/lib/api/predictions';
 import { cn } from '@/lib/cn';
 import { ArrowUpRight, CheckCircle2, Lock, LogIn, RefreshCw, Trophy } from 'lucide-react';
+import { ConnectionStatusBadge } from '@/components/match/connection-indicator';
 import {
   Button,
   ButtonLink,
@@ -92,48 +90,26 @@ export function PredictionsView() {
   useEffect(() => {
     const controller = new AbortController();
     void loadData(controller.signal);
-
-    // Subscribe to real-time prediction & leaderboard updates over the existing WS endpoint.
-    let ws: WebSocket | null = null;
-    try {
-      ws = new WebSocket(
-        `${getWebSocketBaseUrl()}?matchId=${encodeURIComponent(MATCH_ID)}&since=0`,
-      );
-      ws.onmessage = (event) => {
-        if (typeof event.data !== 'string') return;
-        let json: unknown;
-        try {
-          json = JSON.parse(event.data);
-        } catch {
-          return;
-        }
-        const upd = predictionUpdateEventSchema.safeParse(json);
-        if (upd.success) {
-          setLiveCountForTarget(upd.data.totalPredictions);
-          return;
-        }
-        const res = predictionResultEventSchema.safeParse(json);
-        if (res.success) {
-          void loadData();
-          return;
-        }
-        const lb = leaderboardUpdateEventSchema.safeParse(json);
-        if (lb.success) {
-          setLeaderboard(lb.data.entries.slice(0, 3));
-        }
-      };
-    } catch {
-      // HTTP remains authoritative if WS fails.
-    }
-
     return () => {
       controller.abort();
-      if (ws) {
-        ws.onclose = null;
-        ws.close();
-      }
     };
   }, [loadData]);
+
+  const { connectionState, reconnectNow } = useMatchRealtimeEvents({
+    matchId: MATCH_ID,
+    onPredictionUpdate: (event) => {
+      if (event.innings === context?.currentInnings && event.over === context?.targetOver) {
+        setLiveCountForTarget(event.totalPredictions);
+      }
+    },
+    onPredictionResult: () => {
+      void loadData();
+    },
+    onLeaderboardUpdate: (event) => {
+      setLeaderboard(event.entries.slice(0, 3));
+    },
+    onReconnect: () => loadData(),
+  });
 
   const targetOver = context?.targetOver ?? null;
   const activeInnings = context?.currentInnings ?? 1;
@@ -199,6 +175,7 @@ export function PredictionsView() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <ConnectionStatusBadge state={connectionState} />
           {matchEnded ? (
             <StatusBadge tone="neutral">Match Completed</StatusBadge>
           ) : targetOver !== null && !context?.targetOverLocked ? (
@@ -213,13 +190,16 @@ export function PredictionsView() {
               </span>
             </StatusBadge>
           ) : null}
-          {apiError ? (
+          {apiError || connectionState === 'disconnected' ? (
             <Button
               type="button"
               variant="secondary"
               size="sm"
               leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
-              onClick={() => void loadData()}
+              onClick={() => {
+                void loadData();
+                reconnectNow();
+              }}
             >
               Retry
             </Button>
