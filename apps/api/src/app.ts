@@ -45,6 +45,14 @@ import {
 } from './predictions/predictions.repository.js';
 import { createPredictionsRouter } from './predictions/predictions.routes.js';
 import { PredictionsService } from './predictions/predictions.service.js';
+import {
+  isConfiguredCricketApiKey,
+  type CricketDataProvider,
+} from './providers/cricket-provider.types.js';
+import { createLiveCricketRouter } from './providers/live-cricket.routes.js';
+import { RealMatchSyncService } from './providers/real-match-sync.service.js';
+import { SportmonksCricketProvider } from './providers/sportmonks.provider.js';
+import { UnconfiguredCricketProvider } from './providers/unconfigured.provider.js';
 import { PrismaPushJobRepository, type PushJobRepository } from './push/push.job.repository.js';
 import {
   PrismaPushSubscriptionRepository,
@@ -89,6 +97,7 @@ export interface CreateAppOptions {
   readonly pushRepository?: PushSubscriptionRepository | undefined;
   readonly pushJobRepository?: PushJobRepository | undefined;
   readonly pushSender?: PushSender | undefined;
+  readonly cricketProvider?: CricketDataProvider | undefined;
   readonly outboxRepository?: OutboxRepository | undefined;
   readonly eventBus?: RealtimeEventBus | undefined;
   readonly realtimeMetrics?: RealtimeMetrics | undefined;
@@ -108,6 +117,8 @@ export interface AppBundle {
   readonly commentaryWorker: CommentaryWorker | null;
   readonly summaryService: InningsSummaryService | null;
   readonly pushService: PushNotificationService | null;
+  readonly realMatchSyncService: RealMatchSyncService | null;
+  readonly cricketProvider: CricketDataProvider;
   readonly outboxPublisher: OutboxPublisher | null;
   readonly eventBus: RealtimeEventBus;
   readonly realtimeMetrics: RealtimeMetrics;
@@ -455,6 +466,34 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
     }
   }
 
+  const cricketProvider: CricketDataProvider =
+    options.cricketProvider ??
+    (env.CRICKET_PROVIDER === 'sportmonks' && isConfiguredCricketApiKey(env.CRICKET_API_KEY)
+      ? new SportmonksCricketProvider({
+          apiKey: env.CRICKET_API_KEY,
+          baseUrl: env.CRICKET_API_BASE_URL,
+        })
+      : new UnconfiguredCricketProvider());
+
+  const realMatchSyncService =
+    env.DATABASE_URL && !options.simulatorRepository
+      ? new RealMatchSyncService(
+          getPrismaClient(),
+          cricketProvider,
+          eventBus,
+          env.CRICKET_SYNC_INTERVAL_MS,
+        )
+      : null;
+
+  // Real provider-backed cricket data routes (NEVER returns mock/demo matches).
+  app.use(
+    '/api/live',
+    createLiveCricketRouter({
+      provider: cricketProvider,
+      getLastSyncError: () => realMatchSyncService?.status.lastError ?? null,
+    }),
+  );
+
   app.use(notFoundHandler);
   app.use(errorHandler);
 
@@ -469,6 +508,8 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
     commentaryWorker,
     summaryService,
     pushService,
+    realMatchSyncService,
+    cricketProvider,
     outboxPublisher,
     eventBus,
     realtimeMetrics,

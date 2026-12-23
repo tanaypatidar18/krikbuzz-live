@@ -22,7 +22,9 @@ export function RecentDeliveriesPanel({ overs }: { readonly overs: readonly Mock
                 </p>
               </div>
               <p className="font-mono text-xs text-ink-secondary tabular-nums">
-                <span className="font-bold text-ink-primary">{over.runsInOver} runs</span>
+                <span className="font-bold text-ink-primary">
+                  {over.runsInOver} run{over.runsInOver === 1 ? '' : 's'}
+                </span>
                 {over.wicketsInOver > 0 ? (
                   <span className="ml-1.5 text-wicket">
                     · {over.wicketsInOver} wkt{over.wicketsInOver > 1 ? 's' : ''}

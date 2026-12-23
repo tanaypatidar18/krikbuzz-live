@@ -16,7 +16,7 @@ export function SiteFooter() {
               A mobile-first live cricket match centre engineered with Next.js App Router,
               TypeScript, WebSockets, Redis Pub/Sub, PostgreSQL, and Google Gemini AI.
             </p>
-            <StatusBadge tone="demo">Phase 2 · UI Preview (Demo Data)</StatusBadge>
+            <StatusBadge tone="neutral">Real Match Feed + Isolated Demo Mode</StatusBadge>
           </div>
 
           <div className="md:col-span-4">
@@ -39,7 +39,7 @@ export function SiteFooter() {
 
           <div className="md:col-span-3">
             <h2 className="font-mono text-[11px] font-semibold tracking-[0.14em] text-ink-muted uppercase">
-              Account & Build
+              Account &amp; Modes
             </h2>
             <ul className="mt-4 space-y-2.5">
               <li>
@@ -59,8 +59,8 @@ export function SiteFooter() {
                 </Link>
               </li>
               <li className="text-xs leading-relaxed text-ink-muted">
-                Accijob Technical Assessment · All match stats shown in Phase 2 are fictional demo
-                data.
+                Real matches require a configured external provider key. The local simulator is
+                isolated strictly under Demo Mode (/match/demo).
               </li>
             </ul>
           </div>

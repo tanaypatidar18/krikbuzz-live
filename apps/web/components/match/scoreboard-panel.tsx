@@ -6,6 +6,7 @@ export interface ScoreboardPanelProps {
   readonly data: MockMatchCentreData;
   readonly connectionState: StreamConnectionState;
   readonly isLiveData?: boolean;
+  readonly isOfflineCached?: boolean;
   readonly lastSeq?: number;
 }
 
@@ -13,6 +14,7 @@ export function ScoreboardPanel({
   data,
   connectionState,
   isLiveData = false,
+  isOfflineCached = false,
   lastSeq,
 }: ScoreboardPanelProps) {
   const { battingScore, firstInningsScore, homeVisual, awayVisual, partnership, inningsLabel } =
@@ -34,8 +36,12 @@ export function ScoreboardPanel({
             </span>
           ) : null}
         </div>
-        <StatusBadge tone={isLiveData ? 'live' : 'demo'}>
-          {isLiveData ? 'Persisted Feed' : 'Offline Preview Fixture'}
+        <StatusBadge tone={isLiveData ? 'live' : isOfflineCached ? 'warning' : 'demo'}>
+          {isLiveData
+            ? 'Persisted Feed'
+            : isOfflineCached
+              ? 'Cached Snapshot'
+              : 'Offline Preview Fixture'}
         </StatusBadge>
       </div>
 
@@ -54,7 +60,8 @@ export function ScoreboardPanel({
                 </p>
                 <p className="text-xs text-ink-muted">
                   vs {awayVisual.name}
-                  {firstInningsScore.runs > 0 || firstInningsScore.overs !== '0.0'
+                  {(data.match.currentInningsNumber ?? 1) > 1 &&
+                  (firstInningsScore.runs > 0 || firstInningsScore.overs !== '0.0')
                     ? ` · ${firstInningsScore.teamShortName} ${firstInningsScore.runs}/${firstInningsScore.wickets} (${firstInningsScore.overs})`
                     : ''}
                 </p>

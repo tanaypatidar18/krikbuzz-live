@@ -6,7 +6,7 @@ export function BattingTable({ batters }: { readonly batters: readonly MockBatte
     <Card className="overflow-hidden">
       <CardHeader
         title="Batting"
-        description="Current crease partnership and recent dismissals (demo data)"
+        description="Current crease partnership and recent dismissals"
       />
 
       {/* Desktop table */}
@@ -124,7 +124,7 @@ export function BattingTable({ batters }: { readonly batters: readonly MockBatte
 export function BowlingTable({ bowlers }: { readonly bowlers: readonly MockBowlerStat[] }) {
   return (
     <Card className="overflow-hidden">
-      <CardHeader title="Bowling" description="Spell figures and economy rates (demo data)" />
+      <CardHeader title="Bowling" description="Spell figures and economy rates" />
 
       {/* Desktop table */}
       <div className="hidden overflow-x-auto sm:block">

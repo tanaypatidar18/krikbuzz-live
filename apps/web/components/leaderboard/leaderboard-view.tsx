@@ -183,7 +183,11 @@ export function LeaderboardView() {
             <CardHeader
               title="All Standings"
               description="Authoritative database-backed match rankings (no private account fields exposed)"
-              action={<StatusBadge tone="live">{entries.length} Players</StatusBadge>}
+              action={
+                <StatusBadge tone="live">
+                  {entries.length} {entries.length === 1 ? 'Player' : 'Players'}
+                </StatusBadge>
+              }
             />
 
             <div className="hidden overflow-x-auto sm:block">

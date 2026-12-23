@@ -163,6 +163,7 @@ export class InMemorySimulatorRepository implements SimulatorRepository {
     const match: StoredMatchRecord = {
       id: overrides.id ?? randomUUID(),
       slug: overrides.slug ?? null,
+      mode: overrides.mode ?? 'demo',
       name: overrides.name ?? DEMO_MATCH_NAME,
       status: overrides.status ?? 'scheduled',
       homeTeam: overrides.homeTeam ?? DEMO_HOME_TEAM,

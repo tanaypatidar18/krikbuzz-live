@@ -483,6 +483,69 @@ export const pushStatusResponseSchema = z.object({
   matchIds: z.array(z.string()),
 });
 
+export const matchModeSchema = z.enum(['real', 'demo']);
+export const matchCategorySchema = z.enum(['international', 'domestic']);
+export const dataFreshnessStatusSchema = z.enum([
+  'live',
+  'delayed',
+  'stale',
+  'syncing',
+  'completed',
+  'unavailable',
+]);
+
+export const realTeamSummarySchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  shortName: z.string().min(1),
+  logoUrl: z.string().url().nullable(),
+});
+
+export const realInningsSummarySchema = z.object({
+  inningsNumber: z.number().int().min(1).max(4),
+  teamId: z.string().min(1),
+  teamName: z.string().min(1),
+  runs: z.number().int().min(0),
+  wickets: z.number().int().min(0),
+  legalBalls: z.number().int().min(0),
+  overs: z.string(),
+  extras: z.number().int().min(0),
+});
+
+export const realMatchSummarySchema = z.object({
+  provider: z.string(),
+  providerMatchId: z.string(),
+  name: z.string(),
+  status: matchStatusSchema,
+  statusText: z.string(),
+  format: matchFormatSchema,
+  category: matchCategorySchema,
+  seriesId: z.string().nullable(),
+  seriesName: z.string().nullable(),
+  venue: z.string().nullable(),
+  tossSummary: z.string().nullable(),
+  homeTeam: realTeamSummarySchema,
+  awayTeam: realTeamSummarySchema,
+  innings: z.array(realInningsSummarySchema),
+  currentInnings: z.number().int().min(1).max(4),
+  targetRuns: z.number().int().nullable(),
+  resultSummary: z.string().nullable(),
+  startingAt: z.string().nullable(),
+  providerUpdatedAt: z.string().nullable(),
+  freshnessStatus: dataFreshnessStatusSchema,
+  hasBallByBall: z.boolean(),
+});
+
+export const liveProviderStatusSchema = z.object({
+  configured: z.boolean(),
+  provider: z.string(),
+  supportsBallByBall: z.boolean(),
+  supportsCommentary: z.boolean(),
+  supportsPlayingXI: z.boolean(),
+  supportsStandings: z.boolean(),
+  message: z.string(),
+});
+
 export const realtimeEventSchema = z.discriminatedUnion('type', [
   ballBroadcastEventSchema,
   predictionUpdateEventSchema,

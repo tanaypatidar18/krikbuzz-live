@@ -12,9 +12,11 @@ import { DEMO_MATCH_DATA } from '@/data/mock/match';
 export function LiveAiSidebar({
   matchId,
   hasLiveData,
+  isOfflineCached = false,
 }: {
   readonly matchId: string;
   readonly hasLiveData: boolean;
+  readonly isOfflineCached?: boolean;
 }) {
   const [items, setItems] = useState<readonly CommentaryItem[]>([]);
   const [summaries, setSummaries] = useState<readonly InningsSummary[]>([]);
@@ -68,6 +70,24 @@ export function LiveAiSidebar({
     onCommentary: handleCommentaryEvent,
     onReconnect: () => loadAll(),
   });
+
+  if (isOfflineCached) {
+    return (
+      <Card>
+        <CardHeader
+          title="AI Commentary"
+          description="Live commentary pauses while offline"
+          action={<StatusBadge tone="warning">Offline</StatusBadge>}
+        />
+        <CardContent>
+          <EmptyState
+            title="AI commentary unavailable offline"
+            description="Reconnect to resume live Gemini commentary and innings highlights for this match."
+          />
+        </CardContent>
+      </Card>
+    );
+  }
 
   if (!hasLiveData) {
     return <CommentaryPanel entries={DEMO_MATCH_DATA.aiCommentary} />;

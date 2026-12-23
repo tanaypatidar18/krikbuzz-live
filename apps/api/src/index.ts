@@ -20,6 +20,7 @@ function bootstrap(): void {
     chatRateLimiter,
     commentaryWorker,
     pushService,
+    realMatchSyncService,
     outboxPublisher,
     eventBus,
     realtimeMetrics,
@@ -57,6 +58,9 @@ function bootstrap(): void {
     if (pushService) {
       pushService.start();
     }
+    if (realMatchSyncService) {
+      realMatchSyncService.start();
+    }
 
     // Idempotently ensure the `demo` match exists when PostgreSQL is configured.
     // Continuous auto-simulation is opt-in via admin POST /api/matches/demo/simulate
@@ -92,6 +96,7 @@ function bootstrap(): void {
     outboxPublisher?.stop();
     commentaryWorker?.stop();
     pushService?.stop();
+    realMatchSyncService?.stop();
 
     void (async () => {
       if (wsHub) {

@@ -15,6 +15,7 @@ import type {
   chatModerationStatusSchema,
   commentaryEventSchema,
   commentaryItemSchema,
+  dataFreshnessStatusSchema,
   extraTypeSchema,
   healthResponseSchema,
   inningsSchema,
@@ -23,8 +24,11 @@ import type {
   leaderboardEntrySchema,
   leaderboardResponseSchema,
   leaderboardUpdateEventSchema,
+  liveProviderStatusSchema,
   loginRequestSchema,
+  matchCategorySchema,
   matchFormatSchema,
+  matchModeSchema,
   matchSchema,
   matchStatusSchema,
   moderationCategorySchema,
@@ -39,6 +43,9 @@ import type {
   pushStatusResponseSchema,
   pushSubscribeRequestSchema,
   pushUnsubscribeRequestSchema,
+  realInningsSummarySchema,
+  realMatchSummarySchema,
+  realTeamSummarySchema,
   realtimeEventSchema,
   signupRequestSchema,
   submitPredictionRequestSchema,
@@ -63,9 +70,16 @@ export type AuthResponse = z.infer<typeof authResponseSchema>;
 export type UserProfileResponse = z.infer<typeof userProfileResponseSchema>;
 
 export type MatchFormat = z.infer<typeof matchFormatSchema>;
+export type MatchMode = z.infer<typeof matchModeSchema>;
+export type MatchCategory = z.infer<typeof matchCategorySchema>;
+export type DataFreshnessStatus = z.infer<typeof dataFreshnessStatusSchema>;
 export type MatchStatus = z.infer<typeof matchStatusSchema>;
 export type TeamSummary = z.infer<typeof teamSummarySchema>;
 export type Match = z.infer<typeof matchSchema>;
+export type RealTeamSummary = z.infer<typeof realTeamSummarySchema>;
+export type RealInningsSummary = z.infer<typeof realInningsSummarySchema>;
+export type RealMatchSummary = z.infer<typeof realMatchSummarySchema>;
+export type LiveProviderStatus = z.infer<typeof liveProviderStatusSchema>;
 
 export type InningsStatus = z.infer<typeof inningsStatusSchema>;
 export type Innings = z.infer<typeof inningsSchema>;

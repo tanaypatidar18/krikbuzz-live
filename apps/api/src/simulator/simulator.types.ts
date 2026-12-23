@@ -18,6 +18,7 @@ export type WicketType =
 export interface StoredMatchRecord {
   readonly id: string;
   readonly slug: string | null;
+  readonly mode?: 'real' | 'demo';
   readonly name: string;
   readonly status: MatchStatus;
   readonly homeTeam: string;

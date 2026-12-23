@@ -85,6 +85,20 @@ enum CommentaryStatus {
   failed
 }
 
+enum MatchMode {
+  real
+  demo
+}
+
+enum DataFreshnessStatus {
+  live
+  delayed
+  stale
+  syncing
+  completed
+  unavailable
+}
+
 enum PushJobStatus {
   pending
   processing
@@ -114,30 +128,45 @@ model User {
 }
 
 model Match {
-  id              String      @id @default(uuid()) @db.Uuid
-  slug            String?     @unique @db.VarChar(64)
-  name            String      @db.VarChar(140)
-  status          MatchStatus @default(scheduled)
-  homeTeam        String      @default("Mumbai Mariners") @map("home_team") @db.VarChar(80)
-  awayTeam        String      @default("Bengaluru Strikers") @map("away_team") @db.VarChar(80)
-  oversPerInnings Int         @default(20) @map("overs_per_innings")
-  maxWickets      Int         @default(10) @map("max_wickets")
-  targetRuns      Int?        @map("target_runs")
-  resultSummary   String?     @map("result_summary") @db.VarChar(240)
-  currentInnings  Int         @default(1) @map("current_innings")
-  currentCycle    Int         @default(0) @map("current_cycle")
-  createdAt       DateTime    @default(now()) @map("created_at")
-  updatedAt       DateTime    @updatedAt @map("updated_at")
+  id                String              @id @default(uuid()) @db.Uuid
+  slug              String?             @unique @db.VarChar(64)
+  mode              MatchMode           @default(demo)
+  provider          String?             @db.VarChar(40)
+  providerMatchId   String?             @map("provider_match_id") @db.VarChar(128)
+  format            String              @default("T20") @db.VarChar(24)
+  category          String              @default("domestic") @db.VarChar(24)
+  seriesId          String?             @map("series_id") @db.VarChar(128)
+  seriesName        String?             @map("series_name") @db.VarChar(160)
+  venue             String?             @db.VarChar(160)
+  tossSummary       String?             @map("toss_summary") @db.VarChar(200)
+  freshnessStatus   DataFreshnessStatus @default(unavailable) @map("freshness_status")
+  providerUpdatedAt DateTime?           @map("provider_updated_at")
+  lastSyncedAt      DateTime?           @map("last_synced_at")
+  startingAt        DateTime?           @map("starting_at")
+  name              String              @db.VarChar(140)
+  status            MatchStatus         @default(scheduled)
+  homeTeam          String              @default("Home Team") @map("home_team") @db.VarChar(80)
+  awayTeam          String              @default("Away Team") @map("away_team") @db.VarChar(80)
+  oversPerInnings   Int                 @default(20) @map("overs_per_innings")
+  maxWickets        Int                 @default(10) @map("max_wickets")
+  targetRuns        Int?                @map("target_runs")
+  resultSummary     String?             @map("result_summary") @db.VarChar(240)
+  currentInnings    Int                 @default(1) @map("current_innings")
+  currentCycle      Int                 @default(0) @map("current_cycle")
+  createdAt         DateTime            @default(now()) @map("created_at")
+  updatedAt         DateTime            @updatedAt @map("updated_at")
 
-  innings       Innings[]
-  balls         Ball[]
-  predictions   Prediction[]
-  chatMessages  ChatMessage[]
+  innings              Innings[]
+  balls                Ball[]
+  predictions          Prediction[]
+  chatMessages         ChatMessage[]
   simulatorLock        SimulatorLock?
   outboxEvents         OutboxEvent[]
   inningsSummaries     InningsSummary[]
   pushNotificationJobs PushNotificationJob[]
 
+  @@unique([provider, providerMatchId])
+  @@index([mode, status, startingAt])
   @@index([status, createdAt])
   @@map("matches")
 }
@@ -163,6 +192,10 @@ model Ball {
   matchId         String      @map("match_id") @db.Uuid
   inningsId       String      @map("innings_id") @db.Uuid
   seq             Int
+  sourceEventId   String?     @map("source_event_id") @db.VarChar(128)
+  sourceTimestamp DateTime?   @map("source_timestamp")
+  commentaryText  String?     @map("commentary_text") @db.Text
+  isCorrected     Boolean     @default(false) @map("is_corrected")
   overNumber      Int         @map("over_number")
   ballNumber      Int         @map("ball_number")
   runsBat         Int         @default(0) @map("runs_bat")
@@ -183,6 +216,7 @@ model Ball {
   commentary Commentary?
 
   @@unique([matchId, seq])
+  @@unique([matchId, sourceEventId])
   @@index([inningsId, overNumber, ballNumber])
   @@index([matchId, createdAt])
   @@map("balls")

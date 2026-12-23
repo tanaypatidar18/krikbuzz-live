@@ -73,6 +73,14 @@ export class SimulatorService {
       throw new AppError(404, 'MATCH_NOT_FOUND', `Match '${idOrSlug}' was not found.`);
     }
 
+    if (match.mode === 'real') {
+      throw new AppError(
+        403,
+        'SIMULATOR_FORBIDDEN_ON_REAL_MATCH',
+        'Simulated deliveries are strictly forbidden on real provider-backed matches.',
+      );
+    }
+
     if (TERMINAL_MATCH_STATUSES.has(match.status)) {
       throw new AppError(
         409,

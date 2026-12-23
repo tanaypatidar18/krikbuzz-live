@@ -5,9 +5,13 @@ test.describe('Landing page and navigation', () => {
     await page.goto('/');
 
     await expect(page).toHaveTitle(/Krikbuzz Live/i);
-    await expect(page.getByRole('heading', { level: 1, name: /Every ball live/i })).toBeVisible();
-    await expect(page.getByRole('link', { name: /Watch Live Match/i })).toBeVisible();
-    await expect(page.getByRole('heading', { name: /Inside the match centre/i })).toBeVisible();
+    await expect(
+      page.getByRole('heading', { level: 1, name: /Real-time cricket scores/i }),
+    ).toBeVisible();
+    await expect(page.getByRole('tab', { name: /Live Matches/i })).toBeVisible();
+    await expect(page.getByRole('tab', { name: /Upcoming/i })).toBeVisible();
+    await expect(page.getByRole('tab', { name: /Recent Results/i })).toBeVisible();
+    await expect(page.getByText(/Demo Simulator Sandbox/i)).toBeVisible();
   });
 
   test('navigation links route to all core pages', async ({ page, isMobile }) => {

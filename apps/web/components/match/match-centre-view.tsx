@@ -285,17 +285,29 @@ export function MatchCentreView() {
       </div>
 
       {hasLiveData ? (
-        <DemoBanner message="Scoreboard, deliveries, batting, and bowling stats are streamed live from PostgreSQL via WebSocket + HTTP replay reconciliation. Public snapshots are cached locally for offline viewing." />
+        <div
+          role="status"
+          className="rounded-lg border border-line-strong bg-surface/70 px-4 py-2.5 text-xs text-ink-secondary"
+        >
+          <strong className="font-semibold text-warning">DEMO MODE:</strong> Isolated local
+          simulator match backed by PostgreSQL + WebSocket replay. Not a real live cricket fixture.
+        </div>
       ) : isOfflineCached ? (
-        <DemoBanner
-          message={`Offline — displaying last synced public scorecard snapshot${formattedSyncTime ? ` from ${formattedSyncTime}` : ''}. Live updates will resume automatically when connectivity returns.`}
-        />
+        <div
+          role="status"
+          className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-2.5 text-xs text-ink-primary"
+        >
+          <strong className="font-semibold text-warning">OFFLINE (CACHED):</strong> Displaying last
+          synced public scorecard snapshot
+          {formattedSyncTime ? ` from ${formattedSyncTime}` : ''}. Live updates resume automatically
+          when connectivity returns.
+        </div>
       ) : (
         <DemoBanner
           message={
             error
               ? `${error} Offline Preview Fixture shown because no cached scorecard snapshot is available yet.`
-              : 'Connecting to the live API + WebSocket stream. Offline Preview Fixture shown until the backend responds.'
+              : 'Connecting to the isolated demo API + WebSocket stream. Offline Preview Fixture shown until the backend responds.'
           }
         />
       )}
@@ -305,6 +317,7 @@ export function MatchCentreView() {
         data={viewData}
         connectionState={connectionState}
         isLiveData={hasLiveData}
+        isOfflineCached={isOfflineCached}
         lastSeq={lastSeq}
       />
 
@@ -324,7 +337,11 @@ export function MatchCentreView() {
         </div>
 
         <aside className="lg:col-span-4" aria-label="AI commentary and summary sidebar">
-          <LiveAiSidebar matchId="demo" hasLiveData={hasLiveData} />
+          <LiveAiSidebar
+            matchId="demo"
+            hasLiveData={hasLiveData}
+            isOfflineCached={isOfflineCached}
+          />
         </aside>
       </div>
     </div>

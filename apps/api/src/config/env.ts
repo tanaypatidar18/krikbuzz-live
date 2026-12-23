@@ -44,6 +44,10 @@ const envSchema = z.object({
   VAPID_PUBLIC_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
   VAPID_PRIVATE_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
   VAPID_SUBJECT: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  CRICKET_PROVIDER: z.enum(['sportmonks', 'none']).default('sportmonks'),
+  CRICKET_API_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  CRICKET_API_BASE_URL: z.string().url().default('https://cricket.sportmonks.com/api/v2.0'),
+  CRICKET_SYNC_INTERVAL_MS: z.coerce.number().int().min(5000).max(300000).default(15000),
   SIMULATOR_DEFAULT_INTERVAL_MS: z.coerce.number().int().min(500).max(60000).default(5000),
 });
 

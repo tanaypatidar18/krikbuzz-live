@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
-import webpush from 'web-push';
+import { sendNotification as sendWebPushNotification, setVapidDetails } from 'web-push';
 import type { PushStatusResponse } from '@krikbuzz/shared';
 import { calculateBackoffDelayMs } from '../realtime/realtime.bus.js';
 import type { StoredBallRecord } from '../simulator/simulator.types.js';
@@ -28,11 +28,11 @@ export interface PushSender {
 
 export class WebPushSender implements PushSender {
   constructor(vapid: VapidConfig) {
-    webpush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+    setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
   }
 
   async sendNotification(sub: StoredPushSubscription, payloadJson: string): Promise<void> {
-    await webpush.sendNotification(
+    await sendWebPushNotification(
       {
         endpoint: sub.endpoint,
         keys: {
