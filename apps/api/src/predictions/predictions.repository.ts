@@ -1,0 +1,489 @@
+import { Prisma, type PrismaClient } from '@prisma/client';
+import type {
+  LeaderboardEntry,
+  LeaderboardUpdateEvent,
+  PredictionBucket,
+  PredictionRecordResponse,
+  PredictionResultEvent,
+  PredictionStatus,
+} from '@krikbuzz/shared';
+import { AppError } from '../middleware/error-handler.js';
+import {
+  computeOverSummary,
+  fromPrismaBucket,
+  rankLeaderboardEntries,
+  scorePredictionBucket,
+  toPrismaBucket,
+  type PrismaPredictionBucketEnum,
+  type RawLeaderboardAggregate,
+} from './predictions.scoring.js';
+
+export interface SubmitPredictionInput {
+  readonly userId: string;
+  readonly matchIdOrSlug: string;
+  readonly innings: number;
+  readonly over: number;
+  readonly bucket: PredictionBucket;
+}
+
+export interface SubmitPredictionResult {
+  readonly matchId: string;
+  readonly prediction: PredictionRecordResponse;
+  readonly totalPredictions: number;
+}
+
+export interface OverScoringOutcome {
+  readonly matchId: string;
+  readonly innings: number;
+  readonly over: number;
+  readonly actualRuns: number;
+  readonly winningBucket: PredictionBucket;
+  readonly scoredCount: number;
+  readonly resultEvent: PredictionResultEvent;
+  readonly leaderboardEvent: LeaderboardUpdateEvent;
+}
+
+export interface OverPredictionResultSummary {
+  readonly innings: number;
+  readonly over: number;
+  readonly actualRuns: number;
+  readonly winningBucket: PredictionBucket;
+  readonly totalPredictions: number;
+  readonly exactCount: number;
+  readonly adjacentCount: number;
+  readonly missedCount: number;
+}
+
+export interface PredictionsRepository {
+  submitPredictionAtomic(input: SubmitPredictionInput): Promise<SubmitPredictionResult>;
+  scoreCompletedOverAtomic(params: {
+    readonly matchId: string;
+    readonly innings: number;
+    readonly over: number;
+  }): Promise<OverScoringOutcome | null>;
+  getUserPredictions(matchId: string, userId: string): Promise<PredictionRecordResponse[]>;
+  getMatchPredictionResults(matchId: string): Promise<OverPredictionResultSummary[]>;
+  getLeaderboard(matchId: string): Promise<LeaderboardEntry[]>;
+  findPendingOversForMatch(
+    matchId: string,
+  ): Promise<{ readonly innings: number; readonly over: number }[]>;
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function mapPredictionRow(row: {
+  id: string;
+  matchId: string;
+  innings: number;
+  over: number;
+  bucket: PrismaPredictionBucketEnum;
+  status: PredictionStatus;
+  actualRuns: number | null;
+  pointsAwarded: number | null;
+  createdAt: Date;
+  scoredAt: Date | null;
+}): PredictionRecordResponse {
+  return {
+    id: row.id,
+    matchId: row.matchId,
+    innings: row.innings,
+    over: row.over,
+    bucket: fromPrismaBucket(row.bucket),
+    status: row.status,
+    actualRuns: row.actualRuns,
+    pointsAwarded: row.pointsAwarded,
+    createdAt: row.createdAt.toISOString(),
+    scoredAt: row.scoredAt ? row.scoredAt.toISOString() : null,
+  };
+}
+
+/**
+ * Computes leaderboard strictly from persisted scored predictions.
+ * Never selects user email, passwordHash, or private account fields.
+ */
+async function buildLeaderboardWithClient(
+  db: Prisma.TransactionClient | PrismaClient,
+  matchId: string,
+): Promise<LeaderboardEntry[]> {
+  const scoredRows = await db.prediction.findMany({
+    where: {
+      matchId,
+      status: { in: ['exact', 'adjacent', 'missed'] },
+    },
+    select: {
+      userId: true,
+      status: true,
+      pointsAwarded: true,
+      scoredAt: true,
+      user: {
+        select: {
+          name: true,
+        },
+      },
+    },
+  });
+
+  const byUser = new Map<
+    string,
+    {
+      userId: string;
+      displayName: string;
+      totalPoints: number;
+      correctPredictions: number;
+      totalScored: number;
+      lastScoreAt: Date | null;
+    }
+  >();
+
+  for (const row of scoredRows) {
+    const existing = byUser.get(row.userId) ?? {
+      userId: row.userId,
+      displayName: row.user.name,
+      totalPoints: 0,
+      correctPredictions: 0,
+      totalScored: 0,
+      lastScoreAt: null,
+    };
+    const pts = row.pointsAwarded ?? 0;
+    existing.totalPoints += pts;
+    existing.totalScored += 1;
+    if (row.status === 'exact') {
+      existing.correctPredictions += 1;
+    }
+    if (pts > 0 && row.scoredAt) {
+      if (!existing.lastScoreAt || row.scoredAt > existing.lastScoreAt) {
+        existing.lastScoreAt = row.scoredAt;
+      }
+    } else if (!existing.lastScoreAt && row.scoredAt) {
+      existing.lastScoreAt = row.scoredAt;
+    }
+    byUser.set(row.userId, existing);
+  }
+
+  const aggregates: RawLeaderboardAggregate[] = Array.from(byUser.values());
+  return rankLeaderboardEntries(aggregates);
+}
+
+export class PrismaPredictionsRepository implements PredictionsRepository {
+  constructor(private readonly prisma: PrismaClient) {}
+
+  private async findMatchRow(idOrSlug: string) {
+    if (UUID_PATTERN.test(idOrSlug)) {
+      return this.prisma.match.findUnique({ where: { id: idOrSlug } });
+    }
+    return this.prisma.match.findUnique({ where: { slug: idOrSlug } });
+  }
+
+  async submitPredictionAtomic(input: SubmitPredictionInput): Promise<SubmitPredictionResult> {
+    const initialMatch = await this.findMatchRow(input.matchIdOrSlug);
+    if (!initialMatch) {
+      throw new AppError(404, 'MATCH_NOT_FOUND', `Match '${input.matchIdOrSlug}' was not found.`);
+    }
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        // Row-level lock on `matches` serializes prediction submissions against
+        // first-ball insertion across ALL API instances.
+        await tx.$executeRaw`SELECT id FROM matches WHERE id = ${initialMatch.id}::uuid FOR UPDATE`;
+
+        const match = await tx.match.findUnique({ where: { id: initialMatch.id } });
+        if (!match) {
+          throw new AppError(404, 'MATCH_NOT_FOUND', 'Match was not found.');
+        }
+        if (match.status === 'completed' || match.status === 'abandoned') {
+          throw new AppError(
+            409,
+            'MATCH_COMPLETED',
+            'Predictions are closed because the match has ended.',
+          );
+        }
+        if (input.over < 1 || input.over > match.oversPerInnings) {
+          throw new AppError(
+            422,
+            'INVALID_OVER',
+            `Target over must be between 1 and ${match.oversPerInnings}.`,
+          );
+        }
+
+        const inningsRow = await tx.innings.findUnique({
+          where: {
+            matchId_inningsNumber: {
+              matchId: match.id,
+              inningsNumber: input.innings,
+            },
+          },
+        });
+        if (!inningsRow) {
+          throw new AppError(422, 'INVALID_INNINGS', `Innings ${input.innings} does not exist.`);
+        }
+        if (inningsRow.status === 'completed') {
+          throw new AppError(
+            409,
+            'INNINGS_COMPLETED',
+            `Innings ${input.innings} has already completed.`,
+          );
+        }
+
+        // Strict server-side lock: reject once ANY delivery (including extras) of the
+        // target over (zero-based overNumber = input.over - 1) has been committed.
+        const firstBallOfTargetOver = await tx.ball.findFirst({
+          where: {
+            inningsId: inningsRow.id,
+            overNumber: input.over - 1,
+          },
+          select: { id: true },
+        });
+        if (firstBallOfTargetOver) {
+          throw new AppError(
+            409,
+            'OVER_LOCKED',
+            `Predictions for innings ${input.innings}, over ${input.over} are locked because the over has already started.`,
+          );
+        }
+
+        const existing = await tx.prediction.findUnique({
+          where: {
+            userId_matchId_innings_over: {
+              userId: input.userId,
+              matchId: match.id,
+              innings: input.innings,
+              over: input.over,
+            },
+          },
+          select: { id: true },
+        });
+        if (existing) {
+          throw new AppError(
+            409,
+            'DUPLICATE_PREDICTION',
+            'You have already submitted a prediction for this over.',
+          );
+        }
+
+        const created = await tx.prediction.create({
+          data: {
+            userId: input.userId,
+            matchId: match.id,
+            innings: input.innings,
+            over: input.over,
+            bucket: toPrismaBucket(input.bucket),
+            status: 'pending',
+          },
+        });
+
+        const totalPredictions = await tx.prediction.count({
+          where: {
+            matchId: match.id,
+            innings: input.innings,
+            over: input.over,
+          },
+        });
+
+        return {
+          matchId: match.id,
+          prediction: mapPredictionRow(created),
+          totalPredictions,
+        };
+      });
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new AppError(
+          409,
+          'DUPLICATE_PREDICTION',
+          'You have already submitted a prediction for this over.',
+        );
+      }
+      throw error;
+    }
+  }
+
+  async scoreCompletedOverAtomic(params: {
+    readonly matchId: string;
+    readonly innings: number;
+    readonly over: number;
+  }): Promise<OverScoringOutcome | null> {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM matches WHERE id = ${params.matchId}::uuid FOR UPDATE`;
+
+      const inningsRow = await tx.innings.findUnique({
+        where: {
+          matchId_inningsNumber: {
+            matchId: params.matchId,
+            inningsNumber: params.innings,
+          },
+        },
+        select: { id: true },
+      });
+      if (!inningsRow) return null;
+
+      const overBalls = await tx.ball.findMany({
+        where: {
+          inningsId: inningsRow.id,
+          overNumber: params.over - 1,
+        },
+        select: {
+          overNumber: true,
+          totalRuns: true,
+          isLegal: true,
+        },
+      });
+
+      const summary = computeOverSummary(overBalls, params.over);
+      if (!summary.isComplete) {
+        return null;
+      }
+
+      const pendingPredictions = await tx.prediction.findMany({
+        where: {
+          matchId: params.matchId,
+          innings: params.innings,
+          over: params.over,
+          status: 'pending',
+        },
+      });
+
+      if (pendingPredictions.length === 0) {
+        return null;
+      }
+
+      const now = new Date();
+      let scoredCount = 0;
+      let winningBucket: PredictionBucket = '0-5';
+
+      for (const pred of pendingPredictions) {
+        const result = scorePredictionBucket(fromPrismaBucket(pred.bucket), summary.totalRuns);
+        winningBucket = result.winningBucket;
+
+        // Guarded update ensures exactly-once scoring even under concurrent workers.
+        const updated = await tx.prediction.updateMany({
+          where: { id: pred.id, status: 'pending' },
+          data: {
+            status: result.status,
+            actualRuns: summary.totalRuns,
+            pointsAwarded: result.points,
+            scoredAt: now,
+          },
+        });
+        scoredCount += updated.count;
+      }
+
+      if (scoredCount === 0) {
+        return null;
+      }
+
+      const leaderboardEntries = await buildLeaderboardWithClient(tx, params.matchId);
+      const timestamp = now.toISOString();
+      const resultEvent: PredictionResultEvent = {
+        type: 'prediction_result',
+        matchId: params.matchId,
+        innings: params.innings,
+        over: params.over,
+        actualRuns: summary.totalRuns,
+        winningBucket,
+        scoredCount,
+        timestamp,
+      };
+      const leaderboardEvent: LeaderboardUpdateEvent = {
+        type: 'leaderboard_update',
+        matchId: params.matchId,
+        innings: params.innings,
+        over: params.over,
+        entries: leaderboardEntries,
+        timestamp,
+      };
+
+      // Persist durable outbox events in the exact same transaction as scoring.
+      // Composite key (matchId, eventType, seq) with seq = innings * 1000 + over is unique per over.
+      const outboxSeq = params.innings * 1000 + params.over;
+      await tx.outboxEvent.createMany({
+        data: [
+          {
+            matchId: params.matchId,
+            seq: outboxSeq,
+            eventType: 'prediction_result',
+            payload: resultEvent as Prisma.InputJsonValue,
+            status: 'pending',
+          },
+          {
+            matchId: params.matchId,
+            seq: outboxSeq,
+            eventType: 'leaderboard_update',
+            payload: leaderboardEvent as Prisma.InputJsonValue,
+            status: 'pending',
+          },
+        ],
+        skipDuplicates: true,
+      });
+
+      return {
+        matchId: params.matchId,
+        innings: params.innings,
+        over: params.over,
+        actualRuns: summary.totalRuns,
+        winningBucket,
+        scoredCount,
+        resultEvent,
+        leaderboardEvent,
+      };
+    });
+  }
+
+  async getUserPredictions(matchId: string, userId: string): Promise<PredictionRecordResponse[]> {
+    const rows = await this.prisma.prediction.findMany({
+      where: { matchId, userId },
+      orderBy: [{ innings: 'asc' }, { over: 'asc' }],
+    });
+    return rows.map(mapPredictionRow);
+  }
+
+  async getMatchPredictionResults(matchId: string): Promise<OverPredictionResultSummary[]> {
+    const rows = await this.prisma.prediction.findMany({
+      where: { matchId, status: { in: ['exact', 'adjacent', 'missed'] } },
+      select: { innings: true, over: true, actualRuns: true, status: true },
+      orderBy: [{ innings: 'asc' }, { over: 'asc' }],
+    });
+
+    const grouped = new Map<string, OverPredictionResultSummary>();
+    for (const row of rows) {
+      const key = `${row.innings}:${row.over}`;
+      const actualRuns = row.actualRuns ?? 0;
+      const winningBucket = scorePredictionBucket('0-5', actualRuns).winningBucket;
+      const current = grouped.get(key) ?? {
+        innings: row.innings,
+        over: row.over,
+        actualRuns,
+        winningBucket,
+        totalPredictions: 0,
+        exactCount: 0,
+        adjacentCount: 0,
+        missedCount: 0,
+      };
+      grouped.set(key, {
+        ...current,
+        totalPredictions: current.totalPredictions + 1,
+        exactCount: current.exactCount + (row.status === 'exact' ? 1 : 0),
+        adjacentCount: current.adjacentCount + (row.status === 'adjacent' ? 1 : 0),
+        missedCount: current.missedCount + (row.status === 'missed' ? 1 : 0),
+      });
+    }
+
+    return Array.from(grouped.values());
+  }
+
+  async getLeaderboard(matchId: string): Promise<LeaderboardEntry[]> {
+    return buildLeaderboardWithClient(this.prisma, matchId);
+  }
+
+  async findPendingOversForMatch(
+    matchId: string,
+  ): Promise<{ readonly innings: number; readonly over: number }[]> {
+    const rows = await this.prisma.prediction.findMany({
+      where: { matchId, status: 'pending' },
+      distinct: ['innings', 'over'],
+      select: { innings: true, over: true },
+      orderBy: [{ innings: 'asc' }, { over: 'asc' }],
+    });
+    return rows;
+  }
+}

@@ -13,6 +13,12 @@ import { createMatchesRouter } from './matches/matches.routes.js';
 import { createAuthenticateUser, requireRole } from './middleware/auth.js';
 import { errorHandler } from './middleware/error-handler.js';
 import { notFoundHandler } from './middleware/not-found.js';
+import {
+  PrismaPredictionsRepository,
+  type PredictionsRepository,
+} from './predictions/predictions.repository.js';
+import { createPredictionsRouter } from './predictions/predictions.routes.js';
+import { PredictionsService } from './predictions/predictions.service.js';
 import { OutboxPublisher } from './realtime/outbox.publisher.js';
 import { PrismaOutboxRepository, type OutboxRepository } from './realtime/outbox.repository.js';
 import {
@@ -35,6 +41,7 @@ export interface CreateAppOptions {
   readonly userRepository?: UserRepository | undefined;
   readonly simulatorRepository?: SimulatorRepository | undefined;
   readonly simulatorLock?: SimulatorLock | undefined;
+  readonly predictionsRepository?: PredictionsRepository | undefined;
   readonly outboxRepository?: OutboxRepository | undefined;
   readonly eventBus?: RealtimeEventBus | undefined;
   readonly realtimeMetrics?: RealtimeMetrics | undefined;
@@ -48,6 +55,7 @@ export interface AppBundle {
   readonly simulatorRepository: SimulatorRepository | null;
   readonly simulatorService: SimulatorService | null;
   readonly simulatorScheduler: SimulatorScheduler | null;
+  readonly predictionsService: PredictionsService | null;
   readonly outboxPublisher: OutboxPublisher | null;
   readonly eventBus: RealtimeEventBus;
   readonly realtimeMetrics: RealtimeMetrics;
@@ -147,6 +155,7 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
   let simulatorRepository: SimulatorRepository | null = null;
   let simulatorService: SimulatorService | null = null;
   let simulatorScheduler: SimulatorScheduler | null = null;
+  let predictionsService: PredictionsService | null = null;
   let outboxPublisher: OutboxPublisher | null = null;
 
   if (options.simulatorRepository || env.DATABASE_URL) {
@@ -166,12 +175,46 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
       });
     }
 
-    simulatorService = new SimulatorService(simulatorRepository, simLock, undefined, () => {
-      // Trigger immediate post-commit outbox flush for low broadcast latency.
-      if (outboxPublisher) {
-        void outboxPublisher.flush();
-      }
-    });
+    const predictionsRepo =
+      options.predictionsRepository ??
+      (env.DATABASE_URL && !options.simulatorRepository
+        ? new PrismaPredictionsRepository(getPrismaClient())
+        : null);
+
+    if (predictionsRepo) {
+      predictionsService = new PredictionsService(
+        predictionsRepo,
+        simulatorRepository,
+        eventBus,
+        () => {
+          if (outboxPublisher) {
+            void outboxPublisher.flush();
+          }
+        },
+      );
+    }
+
+    simulatorService = new SimulatorService(
+      simulatorRepository,
+      simLock,
+      undefined,
+      (deliveries) => {
+        // Trigger immediate post-commit outbox flush for low broadcast latency.
+        if (outboxPublisher) {
+          void outboxPublisher.flush();
+        }
+        // Automatically score any completed over predictions after delivery commit.
+        const matchId = deliveries[0]?.matchId;
+        if (predictionsService && matchId) {
+          void predictionsService.scorePendingCompletedOvers(matchId).catch((error: unknown) => {
+            console.warn(
+              '[predictions] Post-delivery scoring error:',
+              error instanceof Error ? error.message : 'Unknown error',
+            );
+          });
+        }
+      },
+    );
     simulatorScheduler = new SimulatorScheduler(simulatorService);
 
     app.use(
@@ -183,6 +226,16 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
         authenticateUser,
       }),
     );
+
+    if (predictionsService) {
+      app.use(
+        '/api/matches',
+        createPredictionsRouter({
+          service: predictionsService,
+          authenticateUser,
+        }),
+      );
+    }
   }
 
   app.use(notFoundHandler);
@@ -193,6 +246,7 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
     simulatorRepository,
     simulatorService,
     simulatorScheduler,
+    predictionsService,
     outboxPublisher,
     eventBus,
     realtimeMetrics,

@@ -306,6 +306,9 @@ describe('Phase 5 — WebSocket, Replay, Outbox & Multi-Instance Integration', (
 
     // Re-publish the exact same event 3 more times onto the bus.
     const payload = must(srv.outbox.rows[0], 'outbox row').payload;
+    if (payload.type !== 'ball') {
+      throw new Error('Expected ball outbox payload.');
+    }
     await bus.publishBall(match.id, payload);
     await bus.publishBall(match.id, payload);
     await bus.publishBall(match.id, payload);

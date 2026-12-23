@@ -19,7 +19,7 @@ test.describe('Core page rendering and UI states', () => {
     await expect(page.getByText(/Offline Preview Fixture/i)).toBeVisible();
   });
 
-  test('predictions page renders buckets and lock/reset preview', async ({ page }) => {
+  test('predictions page renders buckets and honest auth/offline state', async ({ page }) => {
     await page.goto('/predictions');
 
     await expect(
@@ -28,23 +28,14 @@ test.describe('Core page rendering and UI states', () => {
     await expect(page.getByRole('radio', { name: /0–5 runs/i })).toBeVisible();
     await expect(page.getByRole('radio', { name: /6–10 runs/i })).toBeVisible();
     await expect(page.getByRole('radio', { name: /11\+ runs/i })).toBeVisible();
-
-    await page.getByRole('radio', { name: /11\+ runs/i }).click();
-    await page.getByRole('button', { name: /Preview Lock State/i }).click();
-    await expect(page.getByText(/Demo pick locked:/i)).toBeVisible();
+    await expect(page.getByRole('button', { name: /Submit Prediction/i })).toBeDisabled();
   });
 
-  test('leaderboard page renders ranked list and state previews', async ({ page }) => {
+  test('leaderboard page renders heading and honest empty/error state', async ({ page }) => {
     await page.goto('/leaderboard');
 
     await expect(page.getByRole('heading', { level: 1, name: /Live Leaderboard/i })).toBeVisible();
-    await expect(page.getByText('Ananya Rao').first()).toBeVisible();
-
-    await page.getByRole('button', { name: 'empty', exact: true }).click();
     await expect(page.getByText(/No rankings yet/i)).toBeVisible();
-
-    await page.getByRole('button', { name: 'ranked', exact: true }).click();
-    await expect(page.getByText('Tanay Verma (You)').filter({ visible: true })).toBeVisible();
   });
 
   test('fan zone page renders chat thread and composer', async ({ page }) => {

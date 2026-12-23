@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { BallBroadcastEvent } from '@krikbuzz/shared';
+import type { RealtimeEvent } from '@krikbuzz/shared';
 import type {
   OutboxRepository,
   PendingOutboxRecord,
@@ -56,7 +56,7 @@ interface StoredOutboxRow {
   matchId: string;
   seq: number;
   eventType: string;
-  payload: BallBroadcastEvent;
+  payload: RealtimeEvent;
   status: 'pending' | 'published' | 'failed';
   attempts: number;
   lastError: string | null;
@@ -67,7 +67,7 @@ interface StoredOutboxRow {
 export class InMemoryOutboxRepository implements OutboxRepository {
   public readonly rows: StoredOutboxRow[] = [];
 
-  enqueue(matchId: string, seq: number, eventType: string, payload: BallBroadcastEvent): void {
+  enqueue(matchId: string, seq: number, eventType: string, payload: RealtimeEvent): void {
     const exists = this.rows.some(
       (r) => r.matchId === matchId && r.eventType === eventType && r.seq === seq,
     );

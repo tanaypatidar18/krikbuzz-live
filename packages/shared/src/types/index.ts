@@ -11,14 +11,23 @@ import type {
   healthResponseSchema,
   inningsSchema,
   inningsStatusSchema,
+  leaderboardEntrySchema,
+  leaderboardResponseSchema,
+  leaderboardUpdateEventSchema,
   loginRequestSchema,
   matchFormatSchema,
   matchSchema,
   matchStatusSchema,
   predictionBucketSchema,
+  predictionRecordResponseSchema,
+  predictionResultEventSchema,
   predictionSchema,
+  predictionStatusSchema,
+  predictionUpdateEventSchema,
   publicUserSchema,
+  realtimeEventSchema,
   signupRequestSchema,
+  submitPredictionRequestSchema,
   teamSummarySchema,
   userProfileResponseSchema,
   userRoleSchema,
@@ -52,7 +61,16 @@ export type BallEvent = z.infer<typeof ballEventSchema>;
 export type BallBroadcastEvent = z.infer<typeof ballBroadcastEventSchema>;
 
 export type PredictionBucket = z.infer<typeof predictionBucketSchema>;
+export type PredictionStatus = z.infer<typeof predictionStatusSchema>;
 export type Prediction = z.infer<typeof predictionSchema>;
+export type SubmitPredictionRequest = z.infer<typeof submitPredictionRequestSchema>;
+export type PredictionRecordResponse = z.infer<typeof predictionRecordResponseSchema>;
+export type LeaderboardEntry = z.infer<typeof leaderboardEntrySchema>;
+export type LeaderboardResponse = z.infer<typeof leaderboardResponseSchema>;
+export type PredictionUpdateEvent = z.infer<typeof predictionUpdateEventSchema>;
+export type PredictionResultEvent = z.infer<typeof predictionResultEventSchema>;
+export type LeaderboardUpdateEvent = z.infer<typeof leaderboardUpdateEventSchema>;
+export type RealtimeEvent = z.infer<typeof realtimeEventSchema>;
 
 export type ChatModerationStatus = z.infer<typeof chatModerationStatusSchema>;
 export type ChatMessage = z.infer<typeof chatMessageSchema>;

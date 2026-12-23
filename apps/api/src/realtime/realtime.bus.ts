@@ -2,19 +2,24 @@ import { EventEmitter } from 'node:events';
 import { Redis } from 'ioredis';
 import {
   ballBroadcastEventSchema,
+  realtimeEventSchema,
   REDIS_CHANNELS,
   type BallBroadcastEvent,
+  type RealtimeEvent,
 } from '@krikbuzz/shared';
 import type { StoredBallRecord } from '../simulator/simulator.types.js';
 import type { RealtimeMetrics, RedisConnectionStatus } from './realtime.metrics.js';
 
 export type BallEventHandler = (event: BallBroadcastEvent) => void;
+export type RealtimeEventHandler = (event: RealtimeEvent) => void;
 
 export interface RealtimeEventBus {
   readonly kind: 'redis' | 'in-memory';
   readonly status: RedisConnectionStatus;
   publishBall(matchId: string, event: BallBroadcastEvent): Promise<void>;
+  publishEvent?(matchId: string, event: RealtimeEvent): Promise<void>;
   subscribeMatch(matchId: string, handler: BallEventHandler): Promise<() => Promise<void>>;
+  subscribeEvents?(matchId: string, handler: RealtimeEventHandler): Promise<() => Promise<void>>;
   close(): Promise<void>;
 }
 
@@ -88,11 +93,38 @@ export class InMemoryEventBus implements RealtimeEventBus {
     this.emitter.emit(channel, JSON.stringify(validated));
   }
 
+  async publishEvent(matchId: string, event: RealtimeEvent): Promise<void> {
+    const validated = realtimeEventSchema.parse(event);
+    const channel = REDIS_CHANNELS.matchEvents(matchId);
+    this.emitter.emit(channel, JSON.stringify(validated));
+  }
+
   async subscribeMatch(matchId: string, handler: BallEventHandler): Promise<() => Promise<void>> {
     const channel = REDIS_CHANNELS.matchEvents(matchId);
     const listener = (raw: string) => {
       try {
         const parsed = ballBroadcastEventSchema.safeParse(JSON.parse(raw));
+        if (parsed.success) {
+          handler(parsed.data);
+        }
+      } catch {
+        // Ignore malformed payloads.
+      }
+    };
+    this.emitter.on(channel, listener);
+    return async () => {
+      this.emitter.off(channel, listener);
+    };
+  }
+
+  async subscribeEvents(
+    matchId: string,
+    handler: RealtimeEventHandler,
+  ): Promise<() => Promise<void>> {
+    const channel = REDIS_CHANNELS.matchEvents(matchId);
+    const listener = (raw: string) => {
+      try {
+        const parsed = realtimeEventSchema.safeParse(JSON.parse(raw));
         if (parsed.success) {
           handler(parsed.data);
         }
@@ -146,6 +178,7 @@ export class RedisEventBus implements RealtimeEventBus {
   private readonly publisher: Redis;
   private readonly subscriber: Redis;
   private readonly handlersByChannel = new Map<string, Set<BallEventHandler>>();
+  private readonly eventHandlersByChannel = new Map<string, Set<RealtimeEventHandler>>();
   private readonly subscribedChannels = new Set<string>();
   private closing = false;
   private _publisherStatus: RedisConnectionStatus = 'connecting';
@@ -186,7 +219,11 @@ export class RedisEventBus implements RealtimeEventBus {
     this.subscriber.on('ready', () => {
       this.setClientStatus('subscriber', 'ready');
       // Re-subscribe channels after Redis reconnects.
-      for (const channel of this.handlersByChannel.keys()) {
+      const channels = new Set([
+        ...this.handlersByChannel.keys(),
+        ...this.eventHandlersByChannel.keys(),
+      ]);
+      for (const channel of channels) {
         void this.subscriber.subscribe(channel).catch(() => {
           // Will retry on next reconnect.
         });
@@ -203,8 +240,11 @@ export class RedisEventBus implements RealtimeEventBus {
     });
 
     this.subscriber.on('message', (channel: string, rawMessage: string) => {
-      const handlers = this.handlersByChannel.get(channel);
-      if (!handlers || handlers.size === 0) return;
+      const ballHandlers = this.handlersByChannel.get(channel);
+      const anyHandlers = this.eventHandlersByChannel.get(channel);
+      if ((!ballHandlers || ballHandlers.size === 0) && (!anyHandlers || anyHandlers.size === 0)) {
+        return;
+      }
 
       let json: unknown;
       try {
@@ -214,14 +254,21 @@ export class RedisEventBus implements RealtimeEventBus {
         return;
       }
 
-      const validated = ballBroadcastEventSchema.safeParse(json);
+      const validated = realtimeEventSchema.safeParse(json);
       if (!validated.success) {
         if (this.metrics) this.metrics.droppedMessages += 1;
         return;
       }
 
-      for (const handler of handlers) {
-        handler(validated.data);
+      if (validated.data.type === 'ball' && ballHandlers) {
+        for (const handler of ballHandlers) {
+          handler(validated.data);
+        }
+      }
+      if (anyHandlers) {
+        for (const handler of anyHandlers) {
+          handler(validated.data);
+        }
       }
     });
 
@@ -273,6 +320,15 @@ export class RedisEventBus implements RealtimeEventBus {
     await this.publisher.publish(channel, JSON.stringify(validated));
   }
 
+  async publishEvent(matchId: string, event: RealtimeEvent): Promise<void> {
+    const validated = realtimeEventSchema.parse(event);
+    const channel = REDIS_CHANNELS.matchEvents(matchId);
+    if (this.publisher.status !== 'ready') {
+      throw new Error(`Redis publisher is not ready (status: ${this.publisher.status}).`);
+    }
+    await this.publisher.publish(channel, JSON.stringify(validated));
+  }
+
   async subscribeMatch(matchId: string, handler: BallEventHandler): Promise<() => Promise<void>> {
     const channel = REDIS_CHANNELS.matchEvents(matchId);
     let set = this.handlersByChannel.get(channel);
@@ -295,9 +351,46 @@ export class RedisEventBus implements RealtimeEventBus {
       current.delete(handler);
       if (current.size === 0) {
         this.handlersByChannel.delete(channel);
-        this.subscribedChannels.delete(channel);
-        if (this.subscriber.status === 'ready') {
-          await this.subscriber.unsubscribe(channel).catch(() => undefined);
+        if (!this.eventHandlersByChannel.has(channel)) {
+          this.subscribedChannels.delete(channel);
+          if (this.subscriber.status === 'ready') {
+            await this.subscriber.unsubscribe(channel).catch(() => undefined);
+          }
+        }
+      }
+    };
+  }
+
+  async subscribeEvents(
+    matchId: string,
+    handler: RealtimeEventHandler,
+  ): Promise<() => Promise<void>> {
+    const channel = REDIS_CHANNELS.matchEvents(matchId);
+    let set = this.eventHandlersByChannel.get(channel);
+    if (!set) {
+      set = new Set();
+      this.eventHandlersByChannel.set(channel, set);
+    }
+    set.add(handler);
+
+    if (!this.subscribedChannels.has(channel)) {
+      this.subscribedChannels.add(channel);
+      if (this.subscriber.status === 'ready') {
+        await this.subscriber.subscribe(channel);
+      }
+    }
+
+    return async () => {
+      const current = this.eventHandlersByChannel.get(channel);
+      if (!current) return;
+      current.delete(handler);
+      if (current.size === 0) {
+        this.eventHandlersByChannel.delete(channel);
+        if (!this.handlersByChannel.has(channel)) {
+          this.subscribedChannels.delete(channel);
+          if (this.subscriber.status === 'ready') {
+            await this.subscriber.unsubscribe(channel).catch(() => undefined);
+          }
         }
       }
     };
@@ -306,6 +399,7 @@ export class RedisEventBus implements RealtimeEventBus {
   async close(): Promise<void> {
     this.closing = true;
     this.handlersByChannel.clear();
+    this.eventHandlersByChannel.clear();
     this.subscribedChannels.clear();
     await Promise.allSettled([this.publisher.quit(), this.subscriber.quit()]);
   }

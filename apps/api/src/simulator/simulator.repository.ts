@@ -151,6 +151,7 @@ export class PrismaSimulatorRepository implements SimulatorRepository {
   async resetMatch(matchId: string): Promise<StoredMatchRecord> {
     return this.prisma.$transaction(async (tx) => {
       await tx.outboxEvent.deleteMany({ where: { matchId } });
+      await tx.prediction.deleteMany({ where: { matchId } });
       await tx.ball.deleteMany({ where: { matchId } });
       await tx.innings.updateMany({
         where: { matchId },
@@ -175,6 +176,10 @@ export class PrismaSimulatorRepository implements SimulatorRepository {
   }): Promise<StepTransactionResult> {
     try {
       return await this.prisma.$transaction(async (tx) => {
+        // Serialize first-ball creation against concurrent prediction submissions
+        // across all API instances using a transaction-scoped row lock.
+        await tx.$executeRaw`SELECT id FROM matches WHERE id = ${params.matchId}::uuid FOR UPDATE`;
+
         const match = await tx.match.findUnique({ where: { id: params.matchId } });
         if (!match) {
           throw new Error(`Match ${params.matchId} not found.`);

@@ -70,7 +70,13 @@ export class OutboxPublisher {
 
           for (const record of pending) {
             try {
-              await this.bus.publishBall(record.matchId, record.payload);
+              if (record.payload.type === 'ball') {
+                await this.bus.publishBall(record.matchId, record.payload);
+              } else if (this.bus.publishEvent) {
+                await this.bus.publishEvent(record.matchId, record.payload);
+              } else {
+                continue;
+              }
               await this.outbox.markPublished(record.id);
               published += 1;
               if (this.metrics) {

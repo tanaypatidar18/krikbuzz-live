@@ -16,6 +16,7 @@ function bootstrap(): void {
     simulatorRepository,
     simulatorService,
     simulatorScheduler,
+    predictionsService,
     outboxPublisher,
     eventBus,
     realtimeMetrics,
@@ -52,12 +53,25 @@ function bootstrap(): void {
     // Continuous auto-simulation is opt-in via admin POST /api/matches/demo/simulate
     // ({ action: "start" }) so restarts never trigger uncontrolled writes.
     if (simulatorService) {
-      void simulatorService.ensureDemoMatch().catch((error: unknown) => {
-        console.warn(
-          '[krikbuzz-api] Demo match bootstrap skipped:',
-          error instanceof Error ? error.message : 'Unknown error',
-        );
-      });
+      void simulatorService
+        .ensureDemoMatch()
+        .then((board) => {
+          // Recover any completed overs whose predictions remained pending across restarts.
+          if (predictionsService) {
+            void predictionsService.scorePendingCompletedOvers(board.id).catch((error: unknown) => {
+              console.warn(
+                '[krikbuzz-api] Startup prediction recovery skipped:',
+                error instanceof Error ? error.message : 'Unknown error',
+              );
+            });
+          }
+        })
+        .catch((error: unknown) => {
+          console.warn(
+            '[krikbuzz-api] Demo match bootstrap skipped:',
+            error instanceof Error ? error.message : 'Unknown error',
+          );
+        });
     }
   });
 

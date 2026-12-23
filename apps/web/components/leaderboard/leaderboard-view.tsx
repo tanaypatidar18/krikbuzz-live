@@ -1,11 +1,14 @@
 'use client';
 
-import { useState } from 'react';
-import { Flame, Trophy } from 'lucide-react';
-import { DEMO_LEADERBOARD } from '@/data/mock/leaderboard';
+import { useCallback, useEffect, useState } from 'react';
+import { RefreshCw, Trophy } from 'lucide-react';
+import { leaderboardUpdateEventSchema, type LeaderboardEntry } from '@krikbuzz/shared';
+import { fetchCurrentUser } from '@/lib/api/auth';
+import { getWebSocketBaseUrl } from '@/lib/api/matches';
+import { fetchLeaderboardApi } from '@/lib/api/predictions';
 import { cn } from '@/lib/cn';
-import { DemoBanner } from '@/components/layout/demo-banner';
 import {
+  Button,
   ButtonLink,
   Card,
   CardHeader,
@@ -14,11 +17,82 @@ import {
   StatusBadge,
 } from '@/components/ui';
 
-type ViewMode = 'ranked' | 'loading' | 'empty';
+const MATCH_ID = 'demo';
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/);
+  if (parts.length >= 2) {
+    return `${parts[0]?.[0] ?? ''}${parts[1]?.[0] ?? ''}`.toUpperCase();
+  }
+  return name.slice(0, 2).toUpperCase();
+}
 
 export function LeaderboardView() {
-  const [viewMode, setViewMode] = useState<ViewMode>('ranked');
-  const podium = DEMO_LEADERBOARD.slice(0, 3);
+  const [entries, setEntries] = useState<readonly LeaderboardEntry[]>([]);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    setLoading(true);
+    try {
+      const [board, me] = await Promise.all([
+        fetchLeaderboardApi(MATCH_ID, signal),
+        fetchCurrentUser().catch(() => null),
+      ]);
+      setEntries(board.entries);
+      setCurrentUserId(me?.id ?? null);
+      setError(null);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setError(
+        err instanceof Error
+          ? `Unable to load leaderboard (${err.message}).`
+          : 'Unable to load leaderboard.',
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(
+        `${getWebSocketBaseUrl()}?matchId=${encodeURIComponent(MATCH_ID)}&since=0`,
+      );
+      ws.onmessage = (event) => {
+        if (typeof event.data !== 'string') return;
+        try {
+          const parsed = leaderboardUpdateEventSchema.safeParse(JSON.parse(event.data));
+          if (parsed.success) {
+            setEntries(parsed.data.entries);
+            setError(null);
+          }
+        } catch {
+          // Ignore malformed event
+        }
+      };
+    } catch {
+      // HTTP remains authoritative
+    }
+
+    return () => {
+      controller.abort();
+      if (ws) {
+        ws.onclose = null;
+        ws.close();
+      }
+    };
+  }, [load]);
+
+  const podium = entries.slice(0, 3);
+  const currentUserEntry = currentUserId
+    ? entries.find((entry) => entry.userId === currentUserId)
+    : undefined;
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
@@ -31,40 +105,33 @@ export function LeaderboardView() {
             Live Leaderboard
           </h1>
           <p className="text-sm text-ink-secondary">
-            Season &amp; match standings ranked by prediction points and hit accuracy.
+            Real-time match standings ranked by points, exact hits, and earliest finish.
           </p>
         </div>
 
-        <div
-          className="flex flex-wrap items-center gap-1.5"
-          role="group"
-          aria-label="Preview leaderboard states"
-        >
-          <span className="mr-1 font-mono text-[10px] font-semibold tracking-wider text-ink-muted uppercase">
-            State preview:
-          </span>
-          {(['ranked', 'loading', 'empty'] as const).map((mode) => (
-            <button
-              key={mode}
-              type="button"
-              aria-pressed={viewMode === mode}
-              onClick={() => setViewMode(mode)}
-              className={cn(
-                'rounded-md border px-2.5 py-1 text-xs font-medium capitalize transition-colors',
-                viewMode === mode
-                  ? 'border-accent-border bg-accent-soft text-accent'
-                  : 'border-line bg-elevated/60 text-ink-muted hover:border-line-strong hover:text-ink-primary',
-              )}
-            >
-              {mode}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          {currentUserEntry ? (
+            <StatusBadge tone="accent">Your Rank: #{currentUserEntry.rank}</StatusBadge>
+          ) : null}
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+            onClick={() => void load()}
+          >
+            Refresh
+          </Button>
         </div>
       </div>
 
-      <DemoBanner message="Leaderboard rows, streaks, and your highlighted position are mock demo records awaiting Phase 6 database aggregation." />
+      {error ? (
+        <Card className="border-warning/40 bg-warning/10 p-4 text-sm text-ink-primary">
+          {error}
+        </Card>
+      ) : null}
 
-      {viewMode === 'loading' ? (
+      {loading ? (
         <Card className="space-y-4 p-5">
           <div className="grid gap-4 sm:grid-cols-3">
             {[1, 2, 3].map((slot) => (
@@ -77,11 +144,11 @@ export function LeaderboardView() {
             ))}
           </div>
         </Card>
-      ) : viewMode === 'empty' ? (
+      ) : entries.length === 0 ? (
         <EmptyState
           icon={<Trophy className="h-5 w-5" aria-hidden="true" />}
           title="No rankings yet"
-          description="Leaderboard standings appear once the first over settles and player predictions are scored."
+          description="Leaderboard standings appear once the first over completes and player predictions are scored."
           action={
             <ButtonLink href="/predictions" variant="primary" size="sm">
               Go to Predictions
@@ -90,7 +157,6 @@ export function LeaderboardView() {
         />
       ) : (
         <>
-          {/* Top 3 podium cards */}
           <div className="grid gap-4 md:grid-cols-3">
             {podium.map((player) => (
               <Card
@@ -100,7 +166,7 @@ export function LeaderboardView() {
               >
                 <div className="flex items-center gap-3.5">
                   <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-line-strong bg-elevated font-mono text-sm font-bold text-ink-primary">
-                    {player.initials}
+                    {getInitials(player.displayName)}
                   </span>
                   <div>
                     <div className="flex items-center gap-2">
@@ -110,14 +176,14 @@ export function LeaderboardView() {
                       <p className="text-sm font-semibold text-ink-primary">{player.displayName}</p>
                     </div>
                     <p className="mt-0.5 text-xs text-ink-muted tabular-nums">
-                      {player.correctPredictions}/{player.totalPredictions} correct ·{' '}
+                      {player.correctPredictions}/{player.totalScored} exact ·{' '}
                       {player.accuracyPercent}%
                     </p>
                   </div>
                 </div>
                 <div className="text-right font-mono tabular-nums">
                   <p className="text-xl font-bold text-ink-primary">
-                    {player.points.toLocaleString()}
+                    {player.totalPoints.toLocaleString()}
                   </p>
                   <p className="text-[10px] uppercase tracking-wider text-ink-muted">pts</p>
                 </div>
@@ -125,15 +191,13 @@ export function LeaderboardView() {
             ))}
           </div>
 
-          {/* Full standings */}
           <Card className="overflow-hidden">
             <CardHeader
               title="All Standings"
-              description="Current user row highlighted using demo identity"
-              action={<StatusBadge tone="demo">8 Demo Players</StatusBadge>}
+              description="Authoritative database-backed match rankings (no private account fields exposed)"
+              action={<StatusBadge tone="live">{entries.length} Players</StatusBadge>}
             />
 
-            {/* Desktop table */}
             <div className="hidden overflow-x-auto sm:block">
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-line bg-canvas/45 text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
@@ -145,13 +209,10 @@ export function LeaderboardView() {
                       Player
                     </th>
                     <th scope="col" className="px-3 py-3 text-right">
-                      Correct
+                      Exact / Scored
                     </th>
                     <th scope="col" className="px-3 py-3 text-right">
                       Accuracy
-                    </th>
-                    <th scope="col" className="px-3 py-3 text-right">
-                      Streak
                     </th>
                     <th scope="col" className="px-5 py-3 text-right">
                       Points
@@ -159,87 +220,78 @@ export function LeaderboardView() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
-                  {DEMO_LEADERBOARD.map((entry) => (
-                    <tr
-                      key={entry.userId}
-                      className={
-                        entry.isCurrentUser
-                          ? 'bg-accent-soft ring-1 ring-inset ring-accent-border'
-                          : 'hover:bg-elevated/40'
-                      }
-                    >
-                      <td className="px-5 py-3.5 font-mono font-bold text-ink-primary tabular-nums">
-                        #{entry.rank}
-                      </td>
-                      <td className="px-3 py-3.5">
-                        <div className="flex items-center gap-3">
-                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-line-strong bg-elevated font-mono text-[11px] font-bold text-ink-primary">
-                            {entry.initials}
-                          </span>
-                          <div className="flex flex-wrap items-center gap-2">
+                  {entries.map((entry) => {
+                    const isMe = entry.userId === currentUserId;
+                    return (
+                      <tr
+                        key={entry.userId}
+                        className={
+                          isMe
+                            ? 'bg-accent-soft ring-1 ring-inset ring-accent-border'
+                            : 'hover:bg-elevated/40'
+                        }
+                      >
+                        <td className="px-5 py-3.5 font-mono font-bold text-ink-primary tabular-nums">
+                          #{entry.rank}
+                        </td>
+                        <td className="px-3 py-3.5">
+                          <div className="flex items-center gap-3">
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-line-strong bg-elevated font-mono text-[11px] font-bold text-ink-primary">
+                              {getInitials(entry.displayName)}
+                            </span>
                             <span className="font-medium text-ink-primary">
                               {entry.displayName}
                             </span>
-                            {entry.isCurrentUser ? (
-                              <StatusBadge tone="accent">You · Demo</StatusBadge>
-                            ) : null}
+                            {isMe ? <StatusBadge tone="accent">You</StatusBadge> : null}
                           </div>
-                        </div>
-                      </td>
-                      <td className="px-3 py-3.5 text-right font-mono text-ink-secondary tabular-nums">
-                        {entry.correctPredictions}/{entry.totalPredictions}
-                      </td>
-                      <td className="px-3 py-3.5 text-right font-mono text-ink-secondary tabular-nums">
-                        {entry.accuracyPercent}%
-                      </td>
-                      <td className="px-3 py-3.5 text-right">
-                        {entry.streak > 0 ? (
-                          <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-extra tabular-nums">
-                            <Flame className="h-3.5 w-3.5" aria-hidden="true" />
-                            {entry.streak}
-                          </span>
-                        ) : (
-                          <span className="font-mono text-xs text-ink-muted">—</span>
-                        )}
-                      </td>
-                      <td className="px-5 py-3.5 text-right font-mono text-base font-bold text-ink-primary tabular-nums">
-                        {entry.points.toLocaleString()}
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td className="px-3 py-3.5 text-right font-mono text-ink-secondary tabular-nums">
+                          {entry.correctPredictions}/{entry.totalScored}
+                        </td>
+                        <td className="px-3 py-3.5 text-right font-mono text-ink-secondary tabular-nums">
+                          {entry.accuracyPercent}%
+                        </td>
+                        <td className="px-5 py-3.5 text-right font-mono text-base font-bold text-ink-primary tabular-nums">
+                          {entry.totalPoints.toLocaleString()}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
 
-            {/* Mobile stacked rows */}
             <ul className="divide-y divide-line sm:hidden">
-              {DEMO_LEADERBOARD.map((entry) => (
-                <li
-                  key={entry.userId}
-                  className={cn(
-                    'flex items-center justify-between gap-3 px-4 py-3.5',
-                    entry.isCurrentUser && 'bg-accent-soft',
-                  )}
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <span className="w-6 shrink-0 font-mono text-xs font-bold text-ink-muted tabular-nums">
-                      #{entry.rank}
-                    </span>
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-ink-primary">
-                        {entry.displayName}
-                      </p>
-                      <p className="font-mono text-[11px] text-ink-muted tabular-nums">
-                        {entry.correctPredictions}/{entry.totalPredictions} ·{' '}
-                        {entry.accuracyPercent}%
-                      </p>
+              {entries.map((entry) => {
+                const isMe = entry.userId === currentUserId;
+                return (
+                  <li
+                    key={entry.userId}
+                    className={cn(
+                      'flex items-center justify-between gap-3 px-4 py-3.5',
+                      isMe && 'bg-accent-soft',
+                    )}
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="w-6 shrink-0 font-mono text-xs font-bold text-ink-muted tabular-nums">
+                        #{entry.rank}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-ink-primary">
+                          {entry.displayName}
+                          {isMe ? ' (You)' : ''}
+                        </p>
+                        <p className="font-mono text-[11px] text-ink-muted tabular-nums">
+                          {entry.correctPredictions}/{entry.totalScored} · {entry.accuracyPercent}%
+                        </p>
+                      </div>
                     </div>
-                  </div>
-                  <p className="shrink-0 font-mono text-sm font-bold text-ink-primary tabular-nums">
-                    {entry.points.toLocaleString()}
-                  </p>
-                </li>
-              ))}
+                    <p className="shrink-0 font-mono text-sm font-bold text-ink-primary tabular-nums">
+                      {entry.totalPoints.toLocaleString()}
+                    </p>
+                  </li>
+                );
+              })}
             </ul>
           </Card>
         </>

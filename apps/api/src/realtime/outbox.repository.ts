@@ -1,12 +1,12 @@
 import type { PrismaClient } from '@prisma/client';
-import { ballBroadcastEventSchema, type BallBroadcastEvent } from '@krikbuzz/shared';
+import { realtimeEventSchema, type RealtimeEvent } from '@krikbuzz/shared';
 
 export interface PendingOutboxRecord {
   readonly id: string;
   readonly matchId: string;
   readonly seq: number;
   readonly eventType: string;
-  readonly payload: BallBroadcastEvent;
+  readonly payload: RealtimeEvent;
   readonly attempts: number;
 }
 
@@ -39,7 +39,7 @@ export class PrismaOutboxRepository implements OutboxRepository {
 
     const valid: PendingOutboxRecord[] = [];
     for (const row of rows) {
-      const parsed = ballBroadcastEventSchema.safeParse(row.payload);
+      const parsed = realtimeEventSchema.safeParse(row.payload);
       if (parsed.success) {
         valid.push({
           id: row.id,

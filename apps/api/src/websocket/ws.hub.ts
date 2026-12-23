@@ -148,7 +148,7 @@ export class WebSocketHub {
   private async ensureRoomSubscription(matchId: string): Promise<void> {
     if (this.busUnsubscribers.has(matchId)) return;
 
-    const unsubscribe = await this.options.bus.subscribeMatch(matchId, (event) => {
+    const unsubscribeBall = await this.options.bus.subscribeMatch(matchId, (event) => {
       this.options.metrics.eventsReceived += 1;
       const room = this.rooms.get(matchId);
       if (!room) return;
@@ -161,7 +161,33 @@ export class WebSocketHub {
       }
     });
 
-    this.busUnsubscribers.set(matchId, unsubscribe);
+    // Subscribe to non-ball match events (predictions, scoring results, leaderboard updates)
+    // without passing them into the ball sequence replay buffer.
+    const unsubscribeEvents = this.options.bus.subscribeEvents
+      ? await this.options.bus.subscribeEvents(matchId, (event) => {
+          if (event.type === 'ball') return;
+          this.options.metrics.eventsReceived += 1;
+          const room = this.rooms.get(matchId);
+          if (!room) return;
+          const payload = JSON.stringify(event);
+          for (const session of room) {
+            if (session.ws.readyState !== WebSocket.OPEN) continue;
+            if (session.ws.bufferedAmount > this.maxBufferedAmountBytes) {
+              this.options.metrics.droppedMessages += 1;
+              session.ws.close(1013, 'Backpressure exceeded — reconnect to replay.');
+              continue;
+            }
+            session.ws.send(payload);
+          }
+        })
+      : null;
+
+    this.busUnsubscribers.set(matchId, async () => {
+      await unsubscribeBall();
+      if (unsubscribeEvents) {
+        await unsubscribeEvents();
+      }
+    });
   }
 
   private async attachClient(

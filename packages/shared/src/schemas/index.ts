@@ -6,6 +6,7 @@ import {
   MATCH_FORMATS,
   MATCH_STATUSES,
   PREDICTION_BUCKETS,
+  PREDICTION_STATUSES,
   USER_ROLES,
   WICKET_TYPES,
   WS_EVENT_TYPES,
@@ -185,6 +186,73 @@ export const ballEventSchema = z.object({
 // ---------------------------------------------------------------------------
 
 export const predictionBucketSchema = z.enum(PREDICTION_BUCKETS);
+export const predictionStatusSchema = z.enum(PREDICTION_STATUSES);
+
+export const submitPredictionRequestSchema = z
+  .object({
+    innings: z.number().int().min(1).max(2),
+    over: z.number().int().min(1).max(50),
+    bucket: predictionBucketSchema,
+  })
+  .strict();
+
+export const predictionRecordResponseSchema = z.object({
+  id: idSchema,
+  matchId: idSchema,
+  innings: z.number().int().min(1).max(2),
+  over: z.number().int().min(1).max(50),
+  bucket: predictionBucketSchema,
+  status: predictionStatusSchema,
+  actualRuns: z.number().int().min(0).nullable(),
+  pointsAwarded: z.number().int().min(0).nullable(),
+  createdAt: isoTimestampSchema,
+  scoredAt: isoTimestampSchema.nullable(),
+});
+
+export const leaderboardEntrySchema = z.object({
+  rank: z.number().int().positive(),
+  userId: idSchema,
+  displayName: z.string().min(1).max(100),
+  totalPoints: z.number().int().min(0),
+  correctPredictions: z.number().int().min(0),
+  totalScored: z.number().int().min(0),
+  accuracyPercent: z.number().min(0).max(100),
+});
+
+export const leaderboardResponseSchema = z.object({
+  matchId: idSchema,
+  entries: z.array(leaderboardEntrySchema),
+  updatedAt: isoTimestampSchema,
+});
+
+export const predictionUpdateEventSchema = z.object({
+  type: z.literal('prediction_update'),
+  matchId: idSchema,
+  innings: z.number().int().min(1).max(2),
+  over: z.number().int().min(1).max(50),
+  totalPredictions: z.number().int().min(0),
+  timestamp: isoTimestampSchema,
+});
+
+export const predictionResultEventSchema = z.object({
+  type: z.literal('prediction_result'),
+  matchId: idSchema,
+  innings: z.number().int().min(1).max(2),
+  over: z.number().int().min(1).max(50),
+  actualRuns: z.number().int().min(0),
+  winningBucket: predictionBucketSchema,
+  scoredCount: z.number().int().min(0),
+  timestamp: isoTimestampSchema,
+});
+
+export const leaderboardUpdateEventSchema = z.object({
+  type: z.literal('leaderboard_update'),
+  matchId: idSchema,
+  innings: z.number().int().min(1).max(2),
+  over: z.number().int().min(1).max(50),
+  entries: z.array(leaderboardEntrySchema),
+  timestamp: isoTimestampSchema,
+});
 
 export const predictionSchema = z.object({
   id: idSchema,
@@ -271,6 +339,13 @@ export const ballBroadcastEventSchema = z.object({
   bowler: z.string().min(1).max(80).optional(),
   timestamp: isoTimestampSchema,
 });
+
+export const realtimeEventSchema = z.discriminatedUnion('type', [
+  ballBroadcastEventSchema,
+  predictionUpdateEventSchema,
+  predictionResultEventSchema,
+  leaderboardUpdateEventSchema,
+]);
 
 export const wsClientMessageSchema = z.discriminatedUnion('type', [
   z.object({

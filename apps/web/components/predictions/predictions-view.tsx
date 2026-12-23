@@ -1,26 +1,185 @@
 'use client';
 
-import { useState } from 'react';
-import { ArrowUpRight, CheckCircle2, Clock, Lock, RotateCcw, Trophy } from 'lucide-react';
-import type { PredictionBucket } from '@krikbuzz/shared';
-import { DEMO_LEADERBOARD } from '@/data/mock/leaderboard';
-import { DEMO_MATCH_DATA } from '@/data/mock/match';
+import { useCallback, useEffect, useState } from 'react';
 import {
-  DEMO_ACTIVE_OVER_NUMBER,
-  DEMO_PREDICTION_BUCKETS,
-  DEMO_PREDICTION_HISTORY,
-  DEMO_SECONDS_REMAINING_LABEL,
-} from '@/data/mock/predictions';
+  leaderboardUpdateEventSchema,
+  predictionResultEventSchema,
+  predictionUpdateEventSchema,
+  type LeaderboardEntry,
+  type PredictionBucket,
+  type PredictionRecordResponse,
+} from '@krikbuzz/shared';
+import { getWebSocketBaseUrl } from '@/lib/api/matches';
+import {
+  fetchLeaderboardApi,
+  fetchMatchPredictionContext,
+  fetchMyPredictions,
+  PredictionApiError,
+  submitPredictionApi,
+  type MatchPredictionContext,
+  type UserPredictionStats,
+} from '@/lib/api/predictions';
 import { cn } from '@/lib/cn';
-import { DemoBanner } from '@/components/layout/demo-banner';
-import { Button, ButtonLink, Card, CardContent, CardHeader, StatusBadge } from '@/components/ui';
+import { ArrowUpRight, CheckCircle2, Lock, LogIn, RefreshCw, Trophy } from 'lucide-react';
+import {
+  Button,
+  ButtonLink,
+  Card,
+  CardContent,
+  CardHeader,
+  EmptyState,
+  LoadingSkeleton,
+  StatusBadge,
+} from '@/components/ui';
+
+const MATCH_ID = 'demo';
+
+const BUCKET_OPTIONS: readonly {
+  readonly bucket: PredictionBucket;
+  readonly label: string;
+  readonly description: string;
+}[] = [
+  { bucket: '0-5', label: '0–5 runs', description: 'Tight bowling over or a wicket.' },
+  { bucket: '6-10', label: '6–10 runs', description: 'Balanced rotation with a boundary.' },
+  { bucket: '11+', label: '11+ runs', description: 'Expensive over with multiple boundaries.' },
+];
 
 export function PredictionsView() {
   const [selectedBucket, setSelectedBucket] = useState<PredictionBucket>('6-10');
-  const [isLocked, setIsLocked] = useState(false);
+  const [context, setContext] = useState<MatchPredictionContext | null>(null);
+  const [predictions, setPredictions] = useState<readonly PredictionRecordResponse[]>([]);
+  const [stats, setStats] = useState<UserPredictionStats | null>(null);
+  const [leaderboard, setLeaderboard] = useState<readonly LeaderboardEntry[]>([]);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [submitMessage, setSubmitMessage] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [liveCountForTarget, setLiveCountForTarget] = useState<number | null>(null);
 
-  const { match, battingScore } = DEMO_MATCH_DATA;
-  const topThree = DEMO_LEADERBOARD.slice(0, 3);
+  const loadData = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const [ctx, board, mine] = await Promise.all([
+        fetchMatchPredictionContext(MATCH_ID, signal),
+        fetchLeaderboardApi(MATCH_ID, signal),
+        fetchMyPredictions(MATCH_ID, signal),
+      ]);
+      setContext(ctx);
+      setLeaderboard(board.entries.slice(0, 3));
+      if (mine === null) {
+        setIsAuthenticated(false);
+        setPredictions([]);
+        setStats(null);
+      } else {
+        setIsAuthenticated(true);
+        setPredictions(mine.predictions);
+        setStats(mine.stats);
+      }
+      setApiError(null);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setApiError(
+        err instanceof Error
+          ? `Live API unavailable (${err.message}). Start the backend server and retry.`
+          : 'Live API unavailable. Start the backend server and retry.',
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadData(controller.signal);
+
+    // Subscribe to real-time prediction & leaderboard updates over the existing WS endpoint.
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(
+        `${getWebSocketBaseUrl()}?matchId=${encodeURIComponent(MATCH_ID)}&since=0`,
+      );
+      ws.onmessage = (event) => {
+        if (typeof event.data !== 'string') return;
+        let json: unknown;
+        try {
+          json = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        const upd = predictionUpdateEventSchema.safeParse(json);
+        if (upd.success) {
+          setLiveCountForTarget(upd.data.totalPredictions);
+          return;
+        }
+        const res = predictionResultEventSchema.safeParse(json);
+        if (res.success) {
+          void loadData();
+          return;
+        }
+        const lb = leaderboardUpdateEventSchema.safeParse(json);
+        if (lb.success) {
+          setLeaderboard(lb.data.entries.slice(0, 3));
+        }
+      };
+    } catch {
+      // HTTP remains authoritative if WS fails.
+    }
+
+    return () => {
+      controller.abort();
+      if (ws) {
+        ws.onclose = null;
+        ws.close();
+      }
+    };
+  }, [loadData]);
+
+  const targetOver = context?.targetOver ?? null;
+  const activeInnings = context?.currentInnings ?? 1;
+  const existingForTarget = targetOver
+    ? predictions.find((p) => p.innings === activeInnings && p.over === targetOver)
+    : undefined;
+  const matchEnded = context?.matchStatus === 'completed' || context?.matchStatus === 'abandoned';
+  const canSubmit = Boolean(
+    context &&
+    !matchEnded &&
+    targetOver !== null &&
+    !context.targetOverLocked &&
+    isAuthenticated &&
+    !existingForTarget &&
+    !submitting,
+  );
+
+  async function handleSubmit() {
+    if (!context || targetOver === null || !canSubmit) return;
+    setSubmitting(true);
+    setSubmitError(null);
+    setSubmitMessage(null);
+    try {
+      const result = await submitPredictionApi(MATCH_ID, {
+        innings: activeInnings,
+        over: targetOver,
+        bucket: selectedBucket,
+      });
+      setSubmitMessage(
+        `Submitted ${result.prediction.bucket} runs for Innings ${result.prediction.innings}, Over ${result.prediction.over}.`,
+      );
+      setLiveCountForTarget(result.totalPredictions);
+      await loadData();
+    } catch (err) {
+      if (err instanceof PredictionApiError && err.status === 401) {
+        setIsAuthenticated(false);
+        setSubmitError('Please log in to submit a prediction.');
+      } else {
+        setSubmitError(
+          err instanceof Error ? err.message : 'Unable to submit prediction. Please try again.',
+        );
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
@@ -33,276 +192,308 @@ export function PredictionsView() {
             Call the next over
           </h1>
           <p className="text-sm text-ink-secondary">
-            {match.title} · {battingScore.teamShortName} {battingScore.runs}/{battingScore.wickets}{' '}
-            ({battingScore.overs} ov)
+            {context
+              ? `Innings ${context.currentInnings} · Over ${context.currentOver} completed/active · ${context.oversPerInnings}-over match`
+              : 'Exact bucket = 10 pts · Adjacent bucket = 3 pts · Incorrect = 0 pts'}
           </p>
         </div>
-        <StatusBadge tone="warning" dot>
-          <span className="inline-flex items-center gap-1">
-            <Clock className="h-3 w-3" aria-hidden="true" />
-            {DEMO_SECONDS_REMAINING_LABEL}
-          </span>
-        </StatusBadge>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {matchEnded ? (
+            <StatusBadge tone="neutral">Match Completed</StatusBadge>
+          ) : targetOver !== null && !context?.targetOverLocked ? (
+            <StatusBadge tone="live" dot pulse>
+              Over {targetOver} Open
+            </StatusBadge>
+          ) : context ? (
+            <StatusBadge tone="warning">
+              <span className="inline-flex items-center gap-1">
+                <Lock className="h-3 w-3" aria-hidden="true" />
+                Locked
+              </span>
+            </StatusBadge>
+          ) : null}
+          {apiError ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+              onClick={() => void loadData()}
+            >
+              Retry
+            </Button>
+          ) : null}
+        </div>
       </div>
 
-      <DemoBanner message="Predictions are local UI state previews only. No picks are persisted or scored until Phase 6." />
+      {apiError ? (
+        <Card className="border-warning/40 bg-warning/10 p-4 text-sm text-ink-primary">
+          {apiError}
+        </Card>
+      ) : null}
 
-      <div className="grid gap-6 lg:grid-cols-12">
-        <div className="min-w-0 space-y-6 lg:col-span-8">
-          {/* Active Prediction Card */}
-          <Card tone={isLocked ? 'default' : 'accent'}>
-            <CardHeader
-              title={`Over ${DEMO_ACTIVE_OVER_NUMBER} Runs Prediction`}
-              description="Choose one run bucket before the first ball is bowled."
-              action={
-                isLocked ? (
-                  <StatusBadge tone="warning">
-                    <span className="inline-flex items-center gap-1">
-                      <Lock className="h-3 w-3" aria-hidden="true" />
-                      Locked (Demo)
-                    </span>
-                  </StatusBadge>
-                ) : (
-                  <StatusBadge tone="live" dot pulse>
-                    Open (Demo)
-                  </StatusBadge>
-                )
-              }
-            />
-            <CardContent className="space-y-5">
-              <div
-                role="radiogroup"
-                aria-label={`Run prediction buckets for over ${DEMO_ACTIVE_OVER_NUMBER}`}
-                className="grid gap-3.5 sm:grid-cols-3"
-              >
-                {DEMO_PREDICTION_BUCKETS.map((option) => {
-                  const selected = selectedBucket === option.bucket;
-                  return (
-                    <button
-                      key={option.bucket}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      disabled={isLocked}
-                      onClick={() => setSelectedBucket(option.bucket)}
-                      className={cn(
-                        'flex flex-col justify-between rounded-xl border p-4 text-left transition-colors duration-150',
-                        'disabled:cursor-not-allowed',
-                        selected
-                          ? 'border-accent bg-accent-soft'
-                          : 'border-line-strong bg-canvas/55 hover:border-ink-muted',
-                        isLocked && !selected && 'opacity-45',
-                      )}
+      {loading ? (
+        <Card className="space-y-4 p-6">
+          <LoadingSkeleton className="h-8 w-56" />
+          <div className="grid gap-3.5 sm:grid-cols-3">
+            {[1, 2, 3].map((slot) => (
+              <LoadingSkeleton key={slot} className="h-28 w-full" />
+            ))}
+          </div>
+        </Card>
+      ) : (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <div className="min-w-0 space-y-6 lg:col-span-8">
+            <Card tone={existingForTarget || context?.targetOverLocked ? 'default' : 'accent'}>
+              <CardHeader
+                title={
+                  targetOver !== null
+                    ? `Innings ${activeInnings} · Over ${targetOver} Runs Prediction`
+                    : matchEnded
+                      ? 'Predictions Closed'
+                      : 'Waiting for Next Target Over'
+                }
+                description={
+                  liveCountForTarget !== null
+                    ? `Locks automatically when the first ball of Over ${targetOver ?? activeInnings} is bowled · ${liveCountForTarget} submitted`
+                    : 'Choose one run bucket before the first ball is bowled. Exact = 10 pts, Adjacent = 3 pts.'
+                }
+              />
+              <CardContent className="space-y-5">
+                {isAuthenticated === false ? (
+                  <div className="flex flex-col items-start justify-between gap-3 rounded-lg border border-line-strong bg-canvas/55 p-4 sm:flex-row sm:items-center">
+                    <p className="text-sm text-ink-secondary">
+                      Sign in to submit predictions and compete on the live match leaderboard.
+                    </p>
+                    <ButtonLink
+                      href="/login"
+                      variant="primary"
+                      size="sm"
+                      leftIcon={<LogIn className="h-4 w-4" aria-hidden="true" />}
                     >
-                      <div className="flex items-start justify-between gap-2">
+                      Log In
+                    </ButtonLink>
+                  </div>
+                ) : null}
+
+                <div
+                  role="radiogroup"
+                  aria-label="Run prediction buckets"
+                  className="grid gap-3.5 sm:grid-cols-3"
+                >
+                  {BUCKET_OPTIONS.map((option) => {
+                    const selected =
+                      (existingForTarget?.bucket ?? selectedBucket) === option.bucket;
+                    const disabled = !canSubmit;
+                    return (
+                      <button
+                        key={option.bucket}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={disabled}
+                        onClick={() => setSelectedBucket(option.bucket)}
+                        className={cn(
+                          'flex flex-col justify-between rounded-xl border p-4 text-left transition-colors duration-150',
+                          'disabled:cursor-not-allowed',
+                          selected
+                            ? 'border-accent bg-accent-soft'
+                            : 'border-line-strong bg-canvas/55 hover:border-ink-muted',
+                          disabled && !selected && 'opacity-50',
+                        )}
+                      >
                         <span className="font-mono text-xl font-bold text-ink-primary tabular-nums">
                           {option.label}
                         </span>
-                        <span
-                          className={cn(
-                            'rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums',
-                            selected ? 'bg-accent text-accent-ink' : 'bg-elevated text-ink-muted',
-                          )}
-                        >
-                          {option.multiplier}
-                        </span>
-                      </div>
-                      <p className="mt-2 text-xs leading-relaxed text-ink-secondary">
-                        {option.description}
-                      </p>
-                      <div className="mt-4 space-y-1">
-                        <div className="flex items-center justify-between text-[11px] text-ink-muted">
-                          <span>Community (demo)</span>
-                          <span className="font-mono tabular-nums">{option.communityPercent}%</span>
-                        </div>
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-elevated">
-                          <div
-                            className={cn(
-                              'h-full rounded-full',
-                              selected ? 'bg-accent' : 'bg-ink-muted/60',
-                            )}
-                            style={{ width: `${option.communityPercent}%` }}
-                          />
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="flex flex-col items-start justify-between gap-3 border-t border-line pt-4 sm:flex-row sm:items-center">
-                <p className="text-xs text-ink-secondary">
-                  {isLocked ? (
-                    <span className="inline-flex items-center gap-1.5 font-medium text-accent">
-                      <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                      Demo pick locked: <strong className="font-mono">{selectedBucket}</strong> runs
-                      for Over {DEMO_ACTIVE_OVER_NUMBER}.
-                    </span>
-                  ) : (
-                    <span>
-                      Selected bucket:{' '}
-                      <strong className="font-mono text-ink-primary">{selectedBucket}</strong> runs
-                      (preview only — not saved to backend).
-                    </span>
-                  )}
-                </p>
-
-                <div className="flex items-center gap-2">
-                  {isLocked ? (
-                    <Button
-                      variant="secondary"
-                      size="md"
-                      leftIcon={<RotateCcw className="h-4 w-4" aria-hidden="true" />}
-                      onClick={() => setIsLocked(false)}
-                    >
-                      Reset Demo State
-                    </Button>
-                  ) : (
-                    <Button
-                      variant="primary"
-                      size="md"
-                      leftIcon={<Lock className="h-4 w-4" aria-hidden="true" />}
-                      onClick={() => setIsLocked(true)}
-                    >
-                      Preview Lock State
-                    </Button>
-                  )}
+                        <p className="mt-2 text-xs leading-relaxed text-ink-secondary">
+                          {option.description}
+                        </p>
+                      </button>
+                    );
+                  })}
                 </div>
-              </div>
-            </CardContent>
-          </Card>
 
-          {/* Prediction History */}
-          <Card className="overflow-hidden">
-            <CardHeader
-              title="Prediction History"
-              description="Sample over-by-over outcomes showing locked, correct, and missed states"
-            />
-            <div className="hidden overflow-x-auto sm:block">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-line bg-canvas/45 text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
-                  <tr>
-                    <th scope="col" className="px-5 py-3">
-                      Over
-                    </th>
-                    <th scope="col" className="px-3 py-3">
-                      Bucket
-                    </th>
-                    <th scope="col" className="px-3 py-3 text-right">
-                      Actual
-                    </th>
-                    <th scope="col" className="px-3 py-3">
-                      Status
-                    </th>
-                    <th scope="col" className="px-5 py-3 text-right">
-                      Points
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {DEMO_PREDICTION_HISTORY.map((item) => (
-                    <tr key={item.id}>
-                      <td className="px-5 py-3.5 font-mono font-semibold text-ink-primary tabular-nums">
-                        Over {item.overNumber}
-                      </td>
-                      <td className="px-3 py-3.5 font-mono text-ink-secondary tabular-nums">
-                        {item.selectedBucket}
-                      </td>
-                      <td className="px-3 py-3.5 text-right font-mono text-ink-secondary tabular-nums">
-                        {item.actualRuns !== undefined ? item.actualRuns : '—'}
-                      </td>
-                      <td className="px-3 py-3.5">
-                        {item.status === 'locked' ? (
-                          <StatusBadge tone="warning">Locked</StatusBadge>
-                        ) : item.status === 'settled_correct' ? (
-                          <StatusBadge tone="accent">Correct</StatusBadge>
-                        ) : (
-                          <StatusBadge tone="danger">Missed</StatusBadge>
-                        )}
-                      </td>
-                      <td className="px-5 py-3.5 text-right font-mono font-semibold text-ink-primary tabular-nums">
-                        {item.pointsAwarded > 0 ? `+${item.pointsAwarded}` : '0'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                {submitError ? (
+                  <p role="alert" className="text-xs font-medium text-wicket">
+                    {submitError}
+                  </p>
+                ) : null}
+                {submitMessage ? (
+                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-accent">
+                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                    {submitMessage}
+                  </p>
+                ) : null}
 
-            <ul className="divide-y divide-line sm:hidden">
-              {DEMO_PREDICTION_HISTORY.map((item) => (
-                <li key={item.id} className="flex items-center justify-between gap-3 px-4 py-3.5">
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-sm font-semibold text-ink-primary tabular-nums">
-                        Over {item.overNumber}
+                <div className="flex flex-col items-start justify-between gap-3 border-t border-line pt-4 sm:flex-row sm:items-center">
+                  <p className="text-xs text-ink-secondary">
+                    {existingForTarget ? (
+                      <span className="inline-flex items-center gap-1.5 font-medium text-accent">
+                        <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                        Locked pick:{' '}
+                        <strong className="font-mono">{existingForTarget.bucket}</strong> for Over{' '}
+                        {existingForTarget.over} ({existingForTarget.status})
                       </span>
-                      {item.status === 'locked' ? (
-                        <StatusBadge tone="warning">Locked</StatusBadge>
-                      ) : item.status === 'settled_correct' ? (
-                        <StatusBadge tone="accent">Correct</StatusBadge>
-                      ) : (
-                        <StatusBadge tone="danger">Missed</StatusBadge>
-                      )}
-                    </div>
-                    <p className="font-mono text-[11px] text-ink-muted tabular-nums">
-                      Pick: {item.selectedBucket} · Actual:{' '}
-                      {item.actualRuns !== undefined ? item.actualRuns : '—'}
-                    </p>
-                  </div>
-                  <p className="shrink-0 font-mono text-sm font-bold text-ink-primary tabular-nums">
-                    {item.pointsAwarded > 0 ? `+${item.pointsAwarded}` : '0'}
+                    ) : matchEnded ? (
+                      'This match has ended.'
+                    ) : targetOver === null ? (
+                      'No future overs remain in the current innings.'
+                    ) : (
+                      <span>
+                        Selected bucket:{' '}
+                        <strong className="font-mono text-ink-primary">{selectedBucket}</strong>
+                      </span>
+                    )}
                   </p>
-                </li>
-              ))}
-            </ul>
-          </Card>
-        </div>
 
-        {/* Leaderboard Preview Sidebar */}
-        <aside className="lg:col-span-4" aria-label="Leaderboard preview">
-          <Card>
-            <CardHeader
-              title="Top Predictors"
-              description="Current demo match standing"
-              action={<Trophy className="h-4.5 w-4.5 text-accent" aria-hidden="true" />}
-            />
-            <CardContent className="space-y-3">
-              {topThree.map((entry) => (
-                <div
-                  key={entry.userId}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-line bg-canvas/55 px-3.5 py-3"
-                >
-                  <div className="flex items-center gap-3">
-                    <span className="flex h-7 w-7 items-center justify-center rounded-md bg-elevated font-mono text-xs font-bold text-accent tabular-nums">
-                      #{entry.rank}
-                    </span>
-                    <div>
-                      <p className="text-sm font-semibold text-ink-primary">{entry.displayName}</p>
-                      <p className="text-xs text-ink-muted tabular-nums">
-                        {entry.accuracyPercent}% accuracy
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="md"
+                    disabled={!canSubmit}
+                    onClick={() => void handleSubmit()}
+                  >
+                    {submitting
+                      ? 'Submitting...'
+                      : existingForTarget
+                        ? 'Submitted & Locked'
+                        : 'Submit Prediction'}
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* User Prediction History */}
+            <Card className="overflow-hidden">
+              <CardHeader
+                title="Your Prediction History"
+                description={
+                  stats
+                    ? `${stats.totalPoints} pts · ${stats.exactCount} exact · ${stats.adjacentCount} adjacent · ${stats.accuracyPercent}% exact accuracy`
+                    : 'Persisted predictions and automatic over scoring results'
+                }
+              />
+              {predictions.length === 0 ? (
+                <div className="p-6">
+                  <EmptyState
+                    title={isAuthenticated ? 'No predictions yet' : 'Log in to view your history'}
+                    description={
+                      isAuthenticated
+                        ? 'Submit a bucket above before the next over starts. Points are awarded automatically when 6 legal balls complete.'
+                        : 'Authenticated fans see their submitted picks, locked status, actual runs, and earned points here.'
+                    }
+                  />
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-line bg-canvas/45 text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+                      <tr>
+                        <th scope="col" className="px-5 py-3">
+                          Innings / Over
+                        </th>
+                        <th scope="col" className="px-3 py-3">
+                          Pick
+                        </th>
+                        <th scope="col" className="px-3 py-3 text-right">
+                          Actual
+                        </th>
+                        <th scope="col" className="px-3 py-3">
+                          Status
+                        </th>
+                        <th scope="col" className="px-5 py-3 text-right">
+                          Points
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {predictions.map((item) => (
+                        <tr key={item.id}>
+                          <td className="px-5 py-3.5 font-mono font-semibold text-ink-primary tabular-nums">
+                            Inn {item.innings} · Ov {item.over}
+                          </td>
+                          <td className="px-3 py-3.5 font-mono text-ink-secondary tabular-nums">
+                            {item.bucket}
+                          </td>
+                          <td className="px-3 py-3.5 text-right font-mono text-ink-secondary tabular-nums">
+                            {item.actualRuns !== null ? item.actualRuns : '—'}
+                          </td>
+                          <td className="px-3 py-3.5">
+                            {item.status === 'pending' ? (
+                              <StatusBadge tone="warning">Pending</StatusBadge>
+                            ) : item.status === 'exact' ? (
+                              <StatusBadge tone="accent">Exact</StatusBadge>
+                            ) : item.status === 'adjacent' ? (
+                              <StatusBadge tone="info">Adjacent</StatusBadge>
+                            ) : (
+                              <StatusBadge tone="danger">Missed</StatusBadge>
+                            )}
+                          </td>
+                          <td className="px-5 py-3.5 text-right font-mono font-semibold text-ink-primary tabular-nums">
+                            {item.pointsAwarded !== null ? `+${item.pointsAwarded}` : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Card>
+          </div>
+
+          <aside className="lg:col-span-4" aria-label="Leaderboard preview">
+            <Card>
+              <CardHeader
+                title="Top Predictors"
+                description="Live database standings"
+                action={<Trophy className="h-4.5 w-4.5 text-accent" aria-hidden="true" />}
+              />
+              <CardContent className="space-y-3">
+                {leaderboard.length === 0 ? (
+                  <p className="text-xs text-ink-muted">
+                    No scored predictions yet. Rankings appear once an over completes.
+                  </p>
+                ) : (
+                  leaderboard.map((entry) => (
+                    <div
+                      key={entry.userId}
+                      className="flex items-center justify-between gap-3 rounded-lg border border-line bg-canvas/55 px-3.5 py-3"
+                    >
+                      <div className="flex items-center gap-3">
+                        <span className="flex h-7 w-7 items-center justify-center rounded-md bg-elevated font-mono text-xs font-bold text-accent tabular-nums">
+                          #{entry.rank}
+                        </span>
+                        <div>
+                          <p className="text-sm font-semibold text-ink-primary">
+                            {entry.displayName}
+                          </p>
+                          <p className="text-xs text-ink-muted tabular-nums">
+                            {entry.accuracyPercent}% exact
+                          </p>
+                        </div>
+                      </div>
+                      <p className="font-mono text-sm font-bold text-ink-primary tabular-nums">
+                        {entry.totalPoints}
                       </p>
                     </div>
-                  </div>
-                  <p className="font-mono text-sm font-bold text-ink-primary tabular-nums">
-                    {entry.points.toLocaleString()}
-                  </p>
-                </div>
-              ))}
+                  ))
+                )}
 
-              <ButtonLink
-                href="/leaderboard"
-                variant="secondary"
-                size="md"
-                className="mt-2 w-full"
-                rightIcon={<ArrowUpRight className="h-4 w-4" aria-hidden="true" />}
-              >
-                View Full Leaderboard
-              </ButtonLink>
-            </CardContent>
-          </Card>
-        </aside>
-      </div>
+                <ButtonLink
+                  href="/leaderboard"
+                  variant="secondary"
+                  size="md"
+                  className="mt-2 w-full"
+                  rightIcon={<ArrowUpRight className="h-4 w-4" aria-hidden="true" />}
+                >
+                  View Full Leaderboard
+                </ButtonLink>
+              </CardContent>
+            </Card>
+          </aside>
+        </div>
+      )}
     </div>
   );
 }

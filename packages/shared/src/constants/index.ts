@@ -36,6 +36,8 @@ export const WICKET_TYPES = [
  */
 export const PREDICTION_BUCKETS = ['0-5', '6-10', '11+'] as const;
 
+export const PREDICTION_STATUSES = ['pending', 'exact', 'adjacent', 'missed'] as const;
+
 export const CHAT_MODERATION_STATUSES = ['approved', 'flagged', 'removed', 'pending'] as const;
 
 export const WS_EVENT_TYPES = [
@@ -80,6 +82,8 @@ export const API_ROUTES = {
     balls: (matchId: string) => `/api/matches/${matchId}/balls`,
     simulate: (matchId: string) => `/api/matches/${matchId}/simulate`,
     predictions: (matchId: string) => `/api/matches/${matchId}/predictions`,
+    myPredictions: (matchId: string) => `/api/matches/${matchId}/predictions/me`,
+    predictionResults: (matchId: string) => `/api/matches/${matchId}/predictions/results`,
     leaderboard: (matchId: string) => `/api/matches/${matchId}/leaderboard`,
     chat: (matchId: string) => `/api/matches/${matchId}/chat`,
     ask: (matchId: string) => `/api/matches/${matchId}/ask`,
