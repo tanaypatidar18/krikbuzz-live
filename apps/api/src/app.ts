@@ -3,6 +3,19 @@ import cors from 'cors';
 import express, { type Express, type RequestHandler, type Response } from 'express';
 import helmet from 'helmet';
 import { API_ROUTES, type HealthResponse } from '@krikbuzz/shared';
+import { createAiRouter } from './ai/ai.routes.js';
+import { AskMatchService } from './ai/ask.service.js';
+import {
+  CommentaryWorker,
+  PrismaCommentaryRepository,
+  type CommentaryRepository,
+} from './ai/commentary.worker.js';
+import { GeminiClient, isConfiguredGeminiKey } from './ai/gemini.client.js';
+import {
+  InningsSummaryService,
+  PrismaInningsSummaryRepository,
+  type InningsSummaryRepository,
+} from './ai/summary.service.js';
 import { createAuthRouter } from './auth/auth.routes.js';
 import { AuthService } from './auth/auth.service.js';
 import type { JwtConfig } from './auth/jwt.js';
@@ -10,7 +23,6 @@ import { PrismaUserRepository, type UserRepository } from './auth/repository.js'
 import {
   FailClosedModerationProvider,
   GeminiModerationProvider,
-  isConfiguredGeminiKey,
   type ChatModerationProvider,
 } from './chat/chat.moderation.js';
 import {
@@ -59,6 +71,9 @@ export interface CreateAppOptions {
   readonly chatRepository?: ChatRepository | undefined;
   readonly chatRateLimiter?: ChatRateLimiter | undefined;
   readonly chatModerationProvider?: ChatModerationProvider | undefined;
+  readonly geminiClient?: GeminiClient | undefined;
+  readonly commentaryRepository?: CommentaryRepository | undefined;
+  readonly summaryRepository?: InningsSummaryRepository | undefined;
   readonly outboxRepository?: OutboxRepository | undefined;
   readonly eventBus?: RealtimeEventBus | undefined;
   readonly realtimeMetrics?: RealtimeMetrics | undefined;
@@ -75,6 +90,8 @@ export interface AppBundle {
   readonly predictionsService: PredictionsService | null;
   readonly chatService: ChatService | null;
   readonly chatRateLimiter: ChatRateLimiter | null;
+  readonly commentaryWorker: CommentaryWorker | null;
+  readonly summaryService: InningsSummaryService | null;
   readonly outboxPublisher: OutboxPublisher | null;
   readonly eventBus: RealtimeEventBus;
   readonly realtimeMetrics: RealtimeMetrics;
@@ -177,6 +194,8 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
   let predictionsService: PredictionsService | null = null;
   let chatService: ChatService | null = null;
   let chatRateLimiter: ChatRateLimiter | null = null;
+  let commentaryWorker: CommentaryWorker | null = null;
+  let summaryService: InningsSummaryService | null = null;
   let outboxPublisher: OutboxPublisher | null = null;
 
   if (options.simulatorRepository || env.DATABASE_URL) {
@@ -215,6 +234,35 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
       );
     }
 
+    const geminiClient =
+      options.geminiClient ??
+      (isConfiguredGeminiKey(env.GEMINI_API_KEY)
+        ? new GeminiClient({
+            apiKey: env.GEMINI_API_KEY,
+            model: env.GEMINI_MODEL,
+          })
+        : null);
+
+    const commentaryRepo =
+      options.commentaryRepository ??
+      (env.DATABASE_URL && !options.simulatorRepository
+        ? new PrismaCommentaryRepository(getPrismaClient())
+        : null);
+
+    const summaryRepo =
+      options.summaryRepository ??
+      (env.DATABASE_URL && !options.simulatorRepository
+        ? new PrismaInningsSummaryRepository(getPrismaClient())
+        : null);
+
+    if (commentaryRepo) {
+      commentaryWorker = new CommentaryWorker(commentaryRepo, geminiClient, eventBus);
+    }
+
+    if (summaryRepo) {
+      summaryService = new InningsSummaryService(summaryRepo, simulatorRepository, geminiClient);
+    }
+
     simulatorService = new SimulatorService(
       simulatorRepository,
       simLock,
@@ -225,11 +273,46 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
           void outboxPublisher.flush();
         }
         // Automatically score any completed over predictions after delivery commit.
-        const matchId = deliveries[0]?.matchId;
-        if (predictionsService && matchId) {
-          void predictionsService.scorePendingCompletedOvers(matchId).catch((error: unknown) => {
+        const firstBall = deliveries[0];
+        if (predictionsService && firstBall) {
+          void predictionsService
+            .scorePendingCompletedOvers(firstBall.matchId)
+            .catch((error: unknown) => {
+              console.warn(
+                '[predictions] Post-delivery scoring error:',
+                error instanceof Error ? error.message : 'Unknown error',
+              );
+            });
+        }
+        // Non-blocking async AI commentary job enqueue + innings summary trigger.
+        if (commentaryRepo && firstBall) {
+          void (async () => {
+            for (const d of deliveries) {
+              await commentaryRepo.enqueueJobForBall(d.id, d.seq);
+            }
+            commentaryWorker?.kick();
+          })().catch((error: unknown) => {
             console.warn(
-              '[predictions] Post-delivery scoring error:',
+              '[ai-commentary] Job enqueue error:',
+              error instanceof Error ? error.message : 'Unknown error',
+            );
+          });
+        }
+        if (summaryService && firstBall) {
+          void (async () => {
+            const inningsList = await simulatorRepository?.getInnings(firstBall.matchId);
+            if (!inningsList) return;
+            for (const inn of inningsList) {
+              if (inn.status === 'completed') {
+                await summaryService?.generateForCompletedInnings({
+                  matchIdOrSlug: firstBall.matchId,
+                  inningsNumber: inn.inningsNumber,
+                });
+              }
+            }
+          })().catch((error: unknown) => {
+            console.warn(
+              '[ai-summary] Auto-summary error:',
               error instanceof Error ? error.message : 'Unknown error',
             );
           });
@@ -296,6 +379,20 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
         }),
       );
     }
+
+    if (commentaryRepo && summaryService) {
+      const askService = new AskMatchService(simulatorRepository, geminiClient);
+      app.use(
+        '/api/matches',
+        createAiRouter({
+          askService,
+          commentaryRepo,
+          summaryService,
+          simulatorRepo: simulatorRepository,
+          authenticateUser,
+        }),
+      );
+    }
   }
 
   app.use(notFoundHandler);
@@ -309,6 +406,8 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
     predictionsService,
     chatService,
     chatRateLimiter,
+    commentaryWorker,
+    summaryService,
     outboxPublisher,
     eventBus,
     realtimeMetrics,

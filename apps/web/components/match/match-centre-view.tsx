@@ -15,8 +15,8 @@ import type { ApiBallRecord, ApiMatchScoreboard } from '@/lib/api/matches';
 import { DemoBanner } from '@/components/layout/demo-banner';
 import { Button, ButtonLink, EmptyState, StatusBadge } from '@/components/ui';
 import { BattingTable, BowlingTable } from './batting-bowling-tables';
-import { CommentaryPanel } from './commentary-panel';
 import { ConnectionStatusBadge } from './connection-indicator';
+import { LiveAiSidebar } from './live-ai-sidebar';
 import { RecentDeliveriesPanel } from './recent-deliveries';
 import { ScoreboardPanel } from './scoreboard-panel';
 
@@ -188,7 +188,7 @@ export function MatchCentreView() {
     return DEMO_MATCH_DATA;
   }, [scoreboard, liveBalls]);
 
-  const { match, batters, bowlers, recentOvers, aiCommentary, tossSummary } = viewData;
+  const { match, batters, bowlers, recentOvers, tossSummary } = viewData;
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
@@ -284,8 +284,8 @@ export function MatchCentreView() {
           <BowlingTable bowlers={bowlers} />
         </div>
 
-        <aside className="lg:col-span-4" aria-label="AI commentary sidebar">
-          <CommentaryPanel entries={aiCommentary} />
+        <aside className="lg:col-span-4" aria-label="AI commentary and summary sidebar">
+          <LiveAiSidebar matchId="demo" hasLiveData={hasLiveData} />
         </aside>
       </div>
     </div>

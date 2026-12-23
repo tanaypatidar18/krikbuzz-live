@@ -331,6 +331,62 @@ export const moderationDecisionSchema = z.object({
   reason: z.string().min(1).max(160),
 });
 
+// ---------------------------------------------------------------------------
+// Phase 8 — Gemini AI Commentary, Ask the Match & Innings Summary
+// ---------------------------------------------------------------------------
+
+export const commentaryEventSchema = z.object({
+  type: z.literal('commentary'),
+  matchId: idSchema,
+  seq: z.number().int().positive(),
+  commentaryId: idSchema,
+  text: z.string().min(1).max(400),
+  createdAt: isoTimestampSchema,
+});
+
+export const commentaryItemSchema = z.object({
+  id: idSchema,
+  ballId: idSchema,
+  seq: z.number().int().positive(),
+  text: z.string().min(1).max(400),
+  status: z.enum(['pending', 'ready', 'failed']),
+  createdAt: isoTimestampSchema,
+});
+
+export const askMatchRequestSchema = z
+  .object({
+    question: z
+      .string()
+      .transform((val) => val.trim())
+      .pipe(
+        z
+          .string()
+          .min(2, 'Question must be at least 2 characters.')
+          .max(280, 'Question must be at most 280 characters.'),
+      ),
+  })
+  .strict();
+
+export const askMatchResponseSchema = z.object({
+  answer: z.string().min(1).max(1000),
+});
+
+export const summaryHighlightSchema = z.object({
+  title: z.string().min(1).max(80),
+  description: z.string().min(1).max(260),
+  seq: z.number().int().min(0),
+  player: z.string().max(80).nullable(),
+});
+
+export const inningsSummarySchema = z.object({
+  id: idSchema,
+  matchId: idSchema,
+  inningsNumber: z.number().int().min(1).max(2),
+  highlights: z.tuple([summaryHighlightSchema, summaryHighlightSchema, summaryHighlightSchema]),
+  generatedBy: z.enum(['gemini', 'deterministic']),
+  createdAt: isoTimestampSchema,
+});
+
 export const chatMessageSchema = z.object({
   id: idSchema,
   matchId: idSchema,
@@ -403,6 +459,7 @@ export const realtimeEventSchema = z.discriminatedUnion('type', [
   predictionResultEventSchema,
   leaderboardUpdateEventSchema,
   chatMessageEventSchema,
+  commentaryEventSchema,
 ]);
 
 export const wsClientMessageSchema = z.discriminatedUnion('type', [

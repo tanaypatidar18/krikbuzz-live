@@ -47,16 +47,17 @@ test.describe('Core page rendering and UI states', () => {
     await expect(page.getByText(/0\/280/)).toBeVisible();
   });
 
-  test('ask the match page renders prompts, demo answer, and mic placeholder', async ({ page }) => {
+  test('ask the match page renders suggested prompts, input, and mic placeholder', async ({
+    page,
+  }) => {
     await page.goto('/ask');
 
     await expect(
       page.getByRole('heading', { level: 1, name: /Match Intelligence Assistant/i }),
     ).toBeVisible();
     await expect(page.getByRole('button', { name: /Voice input placeholder/i })).toBeDisabled();
-
-    await page.getByRole('button', { name: 'Who is the top scorer?' }).click();
-    await expect(page.getByText(/Rohan Deshmukh/i)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Who is the top scorer?' })).toBeVisible();
+    await expect(page.getByLabel(/Ask a question about the match/i)).toBeVisible();
   });
 
   test('login and signup forms render and validate inputs', async ({ page }) => {

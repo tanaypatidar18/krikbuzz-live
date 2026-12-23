@@ -1,6 +1,8 @@
 import type { z } from 'zod';
 import type {
   apiErrorResponseSchema,
+  askMatchRequestSchema,
+  askMatchResponseSchema,
   authResponseSchema,
   authUserSchema,
   ballBroadcastEventSchema,
@@ -11,10 +13,13 @@ import type {
   chatMessageRequestSchema,
   chatMessageSchema,
   chatModerationStatusSchema,
+  commentaryEventSchema,
+  commentaryItemSchema,
   extraTypeSchema,
   healthResponseSchema,
   inningsSchema,
   inningsStatusSchema,
+  inningsSummarySchema,
   leaderboardEntrySchema,
   leaderboardResponseSchema,
   leaderboardUpdateEventSchema,
@@ -34,6 +39,7 @@ import type {
   realtimeEventSchema,
   signupRequestSchema,
   submitPredictionRequestSchema,
+  summaryHighlightSchema,
   teamSummarySchema,
   userProfileResponseSchema,
   userRoleSchema,
@@ -86,6 +92,12 @@ export type ChatHistoryResponse = z.infer<typeof chatHistoryResponseSchema>;
 export type ChatMessageEvent = z.infer<typeof chatMessageEventSchema>;
 export type ModerationCategory = z.infer<typeof moderationCategorySchema>;
 export type ModerationDecision = z.infer<typeof moderationDecisionSchema>;
+export type CommentaryEvent = z.infer<typeof commentaryEventSchema>;
+export type CommentaryItem = z.infer<typeof commentaryItemSchema>;
+export type AskMatchRequest = z.infer<typeof askMatchRequestSchema>;
+export type AskMatchResponse = z.infer<typeof askMatchResponseSchema>;
+export type SummaryHighlight = z.infer<typeof summaryHighlightSchema>;
+export type InningsSummary = z.infer<typeof inningsSummarySchema>;
 
 export type WsEventType = z.infer<typeof wsEventTypeSchema>;
 export type WsClientMessage = z.infer<typeof wsClientMessageSchema>;

@@ -87,6 +87,8 @@ export const API_ROUTES = {
     leaderboard: (matchId: string) => `/api/matches/${matchId}/leaderboard`,
     chat: (matchId: string) => `/api/matches/${matchId}/chat`,
     ask: (matchId: string) => `/api/matches/${matchId}/ask`,
+    commentary: (matchId: string) => `/api/matches/${matchId}/commentary`,
+    summary: (matchId: string) => `/api/matches/${matchId}/summary`,
   },
   simulator: {
     start: (matchId: string) => `/api/simulator/${matchId}/start`,

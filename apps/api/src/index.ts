@@ -18,6 +18,7 @@ function bootstrap(): void {
     simulatorScheduler,
     predictionsService,
     chatRateLimiter,
+    commentaryWorker,
     outboxPublisher,
     eventBus,
     realtimeMetrics,
@@ -48,6 +49,9 @@ function bootstrap(): void {
 
     if (outboxPublisher) {
       outboxPublisher.start();
+    }
+    if (commentaryWorker) {
+      commentaryWorker.start();
     }
 
     // Idempotently ensure the `demo` match exists when PostgreSQL is configured.
@@ -82,6 +86,7 @@ function bootstrap(): void {
     );
     simulatorScheduler?.stopAll();
     outboxPublisher?.stop();
+    commentaryWorker?.stop();
 
     void (async () => {
       if (wsHub) {

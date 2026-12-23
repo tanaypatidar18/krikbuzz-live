@@ -36,7 +36,7 @@ describe('Database schema & migration contract tests (static)', () => {
   it('declares required unique constraints in both schema and migration SQL', () => {
     expect(schema).toContain('@@unique([matchId, seq])');
     expect(schema).toContain('@@unique([userId, matchId, innings, over])');
-    expect(schema).toContain('ballId    String           @unique');
+    expect(schema).toMatch(/ballId\s+String\s+@unique/);
 
     expect(migrationSql).toContain('CREATE UNIQUE INDEX "users_email_key" ON "users"("email")');
     expect(migrationSql).toContain(

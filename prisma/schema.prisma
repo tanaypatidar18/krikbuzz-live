@@ -125,8 +125,9 @@ model Match {
   balls         Ball[]
   predictions   Prediction[]
   chatMessages  ChatMessage[]
-  simulatorLock SimulatorLock?
-  outboxEvents  OutboxEvent[]
+  simulatorLock    SimulatorLock?
+  outboxEvents     OutboxEvent[]
+  inningsSummaries InningsSummary[]
 
   @@index([status, createdAt])
   @@map("matches")
@@ -217,17 +218,38 @@ model ChatMessage {
 }
 
 model Commentary {
-  id        String           @id @default(uuid()) @db.Uuid
-  ballId    String           @unique @map("ball_id") @db.Uuid
-  seq       Int
-  text      String           @db.Text
-  status    CommentaryStatus @default(pending)
-  createdAt DateTime         @default(now()) @map("created_at")
+  id            String           @id @default(uuid()) @db.Uuid
+  ballId        String           @unique @map("ball_id") @db.Uuid
+  seq           Int
+  text          String           @db.Text
+  status        CommentaryStatus @default(pending)
+  attempts      Int              @default(0)
+  lastError     String?          @map("last_error") @db.Text
+  nextAttemptAt DateTime         @default(now()) @map("next_attempt_at")
+  createdAt     DateTime         @default(now()) @map("created_at")
 
   ball Ball @relation(fields: [ballId], references: [id], onDelete: Cascade)
 
-  @@index([status, seq])
+  @@index([status, nextAttemptAt, seq])
   @@map("commentaries")
+}
+
+// Persisted AI innings summaries containing strictly 3 verified highlights.
+model InningsSummary {
+  id            String           @id @default(uuid()) @db.Uuid
+  matchId       String           @map("match_id") @db.Uuid
+  inningsNumber Int              @map("innings_number")
+  highlights    Json
+  status        CommentaryStatus @default(ready)
+  generatedBy   String           @default("deterministic") @map("generated_by") @db.VarChar(32)
+  createdAt     DateTime         @default(now()) @map("created_at")
+  updatedAt     DateTime         @updatedAt @map("updated_at")
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@unique([matchId, inningsNumber])
+  @@index([matchId, status])
+  @@map("innings_summaries")
 }
 
 // Database-backed lease lock preventing duplicate simulator ticks across
