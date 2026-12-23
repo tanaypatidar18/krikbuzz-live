@@ -38,16 +38,13 @@ test.describe('Core page rendering and UI states', () => {
     await expect(page.getByText(/No rankings yet/i)).toBeVisible();
   });
 
-  test('fan zone page renders chat thread and composer', async ({ page }) => {
+  test('fan zone page renders chat room, connection badge, and composer', async ({ page }) => {
     await page.goto('/fan-zone');
 
     await expect(page.getByRole('heading', { level: 1, name: /Live Match Room/i })).toBeVisible();
-    await expect(page.getByText(/284 online \(demo\)/i)).toBeVisible();
     await expect(page.getByLabel(/Write a chat message/i)).toBeVisible();
-
-    await page.getByLabel(/Write a chat message/i).fill('Great final overs ahead!');
-    await page.getByRole('button', { name: /^Send$/i }).click();
-    await expect(page.getByText('Great final overs ahead!')).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Send$/i })).toBeDisabled();
+    await expect(page.getByText(/0\/280/)).toBeVisible();
   });
 
   test('ask the match page renders prompts, demo answer, and mic placeholder', async ({ page }) => {

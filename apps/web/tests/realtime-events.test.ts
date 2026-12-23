@@ -47,6 +47,19 @@ describe('use-match-realtime-events helpers', () => {
     );
     expect(lb?.type).toBe('leaderboard_update');
 
+    const chat = parseNonBallRealtimeEvent(
+      JSON.stringify({
+        type: 'chat_message',
+        id: '00000000-0000-0000-0000-000000000099',
+        matchId,
+        userId: '00000000-0000-0000-0000-000000000042',
+        displayName: 'Fan One',
+        text: 'Classic cover drive!',
+        createdAt: ts,
+      }),
+    );
+    expect(chat?.type).toBe('chat_message');
+
     // Ball events are handled by useMatchStream, not this hook.
     expect(
       parseNonBallRealtimeEvent(
@@ -83,5 +96,18 @@ describe('use-match-realtime-events helpers', () => {
 
     expect(buildRealtimeEventKey(evA)).toBe(buildRealtimeEventKey(evADup));
     expect(buildRealtimeEventKey(evA)).not.toBe(buildRealtimeEventKey(evDifferentOver));
+
+    const chatA = {
+      type: 'chat_message' as const,
+      id: '00000000-0000-0000-0000-000000000099',
+      matchId,
+      userId: '00000000-0000-0000-0000-000000000042',
+      displayName: 'Fan One',
+      text: 'Shot!',
+      createdAt: ts,
+    };
+    expect(buildRealtimeEventKey(chatA)).toBe(
+      buildRealtimeEventKey({ ...chatA, createdAt: '2026-12-23T10:01:00.000Z' }),
+    );
   });
 });

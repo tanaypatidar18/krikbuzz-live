@@ -7,6 +7,20 @@ import { createAuthRouter } from './auth/auth.routes.js';
 import { AuthService } from './auth/auth.service.js';
 import type { JwtConfig } from './auth/jwt.js';
 import { PrismaUserRepository, type UserRepository } from './auth/repository.js';
+import {
+  FailClosedModerationProvider,
+  GeminiModerationProvider,
+  isConfiguredGeminiKey,
+  type ChatModerationProvider,
+} from './chat/chat.moderation.js';
+import {
+  InMemoryChatRateLimiter,
+  RedisChatRateLimiter,
+  type ChatRateLimiter,
+} from './chat/chat.rate-limiter.js';
+import { PrismaChatRepository, type ChatRepository } from './chat/chat.repository.js';
+import { createChatRouter } from './chat/chat.routes.js';
+import { ChatService } from './chat/chat.service.js';
 import { getAllowedOrigins, getJwtSecret, type ApiEnv } from './config/env.js';
 import { checkDatabaseHealth, getPrismaClient } from './db/prisma.js';
 import { createMatchesRouter } from './matches/matches.routes.js';
@@ -42,6 +56,9 @@ export interface CreateAppOptions {
   readonly simulatorRepository?: SimulatorRepository | undefined;
   readonly simulatorLock?: SimulatorLock | undefined;
   readonly predictionsRepository?: PredictionsRepository | undefined;
+  readonly chatRepository?: ChatRepository | undefined;
+  readonly chatRateLimiter?: ChatRateLimiter | undefined;
+  readonly chatModerationProvider?: ChatModerationProvider | undefined;
   readonly outboxRepository?: OutboxRepository | undefined;
   readonly eventBus?: RealtimeEventBus | undefined;
   readonly realtimeMetrics?: RealtimeMetrics | undefined;
@@ -56,6 +73,8 @@ export interface AppBundle {
   readonly simulatorService: SimulatorService | null;
   readonly simulatorScheduler: SimulatorScheduler | null;
   readonly predictionsService: PredictionsService | null;
+  readonly chatService: ChatService | null;
+  readonly chatRateLimiter: ChatRateLimiter | null;
   readonly outboxPublisher: OutboxPublisher | null;
   readonly eventBus: RealtimeEventBus;
   readonly realtimeMetrics: RealtimeMetrics;
@@ -156,6 +175,8 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
   let simulatorService: SimulatorService | null = null;
   let simulatorScheduler: SimulatorScheduler | null = null;
   let predictionsService: PredictionsService | null = null;
+  let chatService: ChatService | null = null;
+  let chatRateLimiter: ChatRateLimiter | null = null;
   let outboxPublisher: OutboxPublisher | null = null;
 
   if (options.simulatorRepository || env.DATABASE_URL) {
@@ -236,6 +257,45 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
         }),
       );
     }
+
+    const chatRepo =
+      options.chatRepository ??
+      (env.DATABASE_URL && !options.simulatorRepository
+        ? new PrismaChatRepository(getPrismaClient())
+        : null);
+
+    if (chatRepo) {
+      chatRateLimiter =
+        options.chatRateLimiter ??
+        (isConfiguredRedisUrl(env.REDIS_URL)
+          ? new RedisChatRateLimiter(env.REDIS_URL)
+          : new InMemoryChatRateLimiter());
+
+      const moderationProvider =
+        options.chatModerationProvider ??
+        (isConfiguredGeminiKey(env.GEMINI_API_KEY)
+          ? new GeminiModerationProvider({
+              apiKey: env.GEMINI_API_KEY,
+              model: env.GEMINI_MODEL,
+            })
+          : new FailClosedModerationProvider());
+
+      chatService = new ChatService(
+        chatRepo,
+        simulatorRepository,
+        chatRateLimiter,
+        moderationProvider,
+        eventBus,
+      );
+
+      app.use(
+        '/api/matches',
+        createChatRouter({
+          service: chatService,
+          authenticateUser,
+        }),
+      );
+    }
   }
 
   app.use(notFoundHandler);
@@ -247,6 +307,8 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
     simulatorService,
     simulatorScheduler,
     predictionsService,
+    chatService,
+    chatRateLimiter,
     outboxPublisher,
     eventBus,
     realtimeMetrics,

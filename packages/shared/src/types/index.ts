@@ -5,6 +5,10 @@ import type {
   authUserSchema,
   ballBroadcastEventSchema,
   ballEventSchema,
+  chatHistoryResponseSchema,
+  chatMessageEventSchema,
+  chatMessageItemSchema,
+  chatMessageRequestSchema,
   chatMessageSchema,
   chatModerationStatusSchema,
   extraTypeSchema,
@@ -18,6 +22,8 @@ import type {
   matchFormatSchema,
   matchSchema,
   matchStatusSchema,
+  moderationCategorySchema,
+  moderationDecisionSchema,
   predictionBucketSchema,
   predictionRecordResponseSchema,
   predictionResultEventSchema,
@@ -74,6 +80,12 @@ export type RealtimeEvent = z.infer<typeof realtimeEventSchema>;
 
 export type ChatModerationStatus = z.infer<typeof chatModerationStatusSchema>;
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
+export type ChatMessageRequest = z.infer<typeof chatMessageRequestSchema>;
+export type ChatMessageItem = z.infer<typeof chatMessageItemSchema>;
+export type ChatHistoryResponse = z.infer<typeof chatHistoryResponseSchema>;
+export type ChatMessageEvent = z.infer<typeof chatMessageEventSchema>;
+export type ModerationCategory = z.infer<typeof moderationCategorySchema>;
+export type ModerationDecision = z.infer<typeof moderationDecisionSchema>;
 
 export type WsEventType = z.infer<typeof wsEventTypeSchema>;
 export type WsClientMessage = z.infer<typeof wsClientMessageSchema>;

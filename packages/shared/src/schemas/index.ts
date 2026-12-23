@@ -274,6 +274,63 @@ export const predictionSchema = z.object({
 
 export const chatModerationStatusSchema = z.enum(CHAT_MODERATION_STATUSES);
 
+export const chatMessageRequestSchema = z
+  .object({
+    text: z
+      .string()
+      .transform((val) => val.trim())
+      .pipe(
+        z
+          .string()
+          .min(1, 'Message cannot be empty.')
+          .max(280, 'Message must be at most 280 characters.'),
+      ),
+  })
+  .strict();
+
+export const chatMessageItemSchema = z.object({
+  id: idSchema,
+  matchId: idSchema,
+  userId: idSchema,
+  displayName: z.string().min(1).max(100),
+  text: z.string().min(1).max(500),
+  createdAt: isoTimestampSchema,
+});
+
+export const chatHistoryResponseSchema = z.object({
+  matchId: idSchema,
+  messages: z.array(chatMessageItemSchema),
+  nextCursor: z.string().nullable(),
+  hasMore: z.boolean(),
+});
+
+export const chatMessageEventSchema = z.object({
+  type: z.literal('chat_message'),
+  id: idSchema,
+  matchId: idSchema,
+  userId: idSchema,
+  displayName: z.string().min(1).max(100),
+  text: z.string().min(1).max(500),
+  createdAt: isoTimestampSchema,
+});
+
+export const moderationCategorySchema = z.enum([
+  'safe',
+  'abuse',
+  'harassment',
+  'hate_speech',
+  'threat',
+  'sexual_harassment',
+  'spam',
+  'harmful',
+]);
+
+export const moderationDecisionSchema = z.object({
+  decision: z.enum(['approve', 'reject']),
+  category: moderationCategorySchema,
+  reason: z.string().min(1).max(160),
+});
+
 export const chatMessageSchema = z.object({
   id: idSchema,
   matchId: idSchema,
@@ -345,6 +402,7 @@ export const realtimeEventSchema = z.discriminatedUnion('type', [
   predictionUpdateEventSchema,
   predictionResultEventSchema,
   leaderboardUpdateEventSchema,
+  chatMessageEventSchema,
 ]);
 
 export const wsClientMessageSchema = z.discriminatedUnion('type', [

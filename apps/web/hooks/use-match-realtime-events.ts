@@ -2,9 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  chatMessageEventSchema,
   leaderboardUpdateEventSchema,
   predictionResultEventSchema,
   predictionUpdateEventSchema,
+  type ChatMessageEvent,
   type LeaderboardUpdateEvent,
   type PredictionResultEvent,
   type PredictionUpdateEvent,
@@ -16,7 +18,7 @@ const MAX_SEEN_EVENTS = 500;
 const MAX_RECONNECT_ATTEMPTS = 6;
 
 export type NonBallRealtimeEvent =
-  PredictionUpdateEvent | PredictionResultEvent | LeaderboardUpdateEvent;
+  PredictionUpdateEvent | PredictionResultEvent | LeaderboardUpdateEvent | ChatMessageEvent;
 
 /**
  * Builds a deterministic deduplication key for non-ball match events so repeated
@@ -30,6 +32,8 @@ export function buildRealtimeEventKey(event: NonBallRealtimeEvent): string {
       return `prediction_result:${event.matchId}:${event.innings}:${event.over}:${event.actualRuns}:${event.scoredCount}`;
     case 'leaderboard_update':
       return `leaderboard_update:${event.matchId}:${event.innings}:${event.over}:${event.timestamp}:${event.entries.map((e) => `${e.userId}:${e.totalPoints}`).join(',')}`;
+    case 'chat_message':
+      return `chat_message:${event.matchId}:${event.id}`;
   }
 }
 
@@ -50,6 +54,9 @@ export function parseNonBallRealtimeEvent(raw: string): NonBallRealtimeEvent | n
   const lb = leaderboardUpdateEventSchema.safeParse(json);
   if (lb.success) return lb.data;
 
+  const chat = chatMessageEventSchema.safeParse(json);
+  if (chat.success) return chat.data;
+
   return null;
 }
 
@@ -58,6 +65,7 @@ export interface UseMatchRealtimeEventsOptions {
   readonly onPredictionUpdate?: (event: PredictionUpdateEvent) => void;
   readonly onPredictionResult?: (event: PredictionResultEvent) => void;
   readonly onLeaderboardUpdate?: (event: LeaderboardUpdateEvent) => void;
+  readonly onChatMessage?: (event: ChatMessageEvent) => void;
   readonly onReconnect?: () => Promise<void> | void;
 }
 
@@ -68,7 +76,7 @@ export interface UseMatchRealtimeEventsResult {
 
 /**
  * Subscribes to non-ball match events (`prediction_update`, `prediction_result`,
- * `leaderboard_update`) with:
+ * `leaderboard_update`, `chat_message`) with:
  * - Automatic exponential backoff + jitter reconnection
  * - Automatic HTTP reconciliation callback on every successful reconnection
  * - Bounded event-identity deduplication
@@ -77,18 +85,26 @@ export interface UseMatchRealtimeEventsResult {
 export function useMatchRealtimeEvents(
   options: UseMatchRealtimeEventsOptions,
 ): UseMatchRealtimeEventsResult {
-  const { matchId, onPredictionUpdate, onPredictionResult, onLeaderboardUpdate, onReconnect } =
-    options;
+  const {
+    matchId,
+    onPredictionUpdate,
+    onPredictionResult,
+    onLeaderboardUpdate,
+    onChatMessage,
+    onReconnect,
+  } = options;
   const [connectionState, setConnectionState] = useState<StreamConnectionState>('connecting');
   const [nonce, setNonce] = useState(0);
 
   const onPredUpdRef = useRef(onPredictionUpdate);
   const onPredResRef = useRef(onPredictionResult);
   const onLbUpdRef = useRef(onLeaderboardUpdate);
+  const onChatRef = useRef(onChatMessage);
   const onReconnectRef = useRef(onReconnect);
   onPredUpdRef.current = onPredictionUpdate;
   onPredResRef.current = onPredictionResult;
   onLbUpdRef.current = onLeaderboardUpdate;
+  onChatRef.current = onChatMessage;
   onReconnectRef.current = onReconnect;
 
   const seenKeysRef = useRef<Set<string>>(new Set());
@@ -163,6 +179,9 @@ export function useMatchRealtimeEvents(
             break;
           case 'leaderboard_update':
             onLbUpdRef.current?.(parsed);
+            break;
+          case 'chat_message':
+            onChatRef.current?.(parsed);
             break;
         }
       };

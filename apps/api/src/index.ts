@@ -17,6 +17,7 @@ function bootstrap(): void {
     simulatorService,
     simulatorScheduler,
     predictionsService,
+    chatRateLimiter,
     outboxPublisher,
     eventBus,
     realtimeMetrics,
@@ -85,6 +86,9 @@ function bootstrap(): void {
     void (async () => {
       if (wsHub) {
         await wsHub.close();
+      }
+      if (chatRateLimiter?.close) {
+        await chatRateLimiter.close();
       }
       await eventBus.close();
       await new Promise<void>((resolve) => {
