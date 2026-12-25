@@ -319,7 +319,7 @@ export class AskMatchService {
       const answer = await this.geminiClient.generateText({
         systemInstruction: ASK_SYSTEM_INSTRUCTION,
         userPrompt: `<verified_facts>\n${JSON.stringify(verified.facts)}\n</verified_facts>\n<user_question>\n${sanitizeUserTag(question, 'user_question')}\n</user_question>`,
-        maxOutputTokens: 160,
+        maxOutputTokens: 320,
         temperature: 0.1,
       });
       const cleaned = answer.trim().slice(0, 900);

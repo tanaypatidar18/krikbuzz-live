@@ -165,8 +165,9 @@ export function buildVerifiedInningsHighlights(
         player: null,
       };
 
-  // Highlight 2: Leading bowling spell
-  const topBowler = [...innings.bowlers].sort(
+  // Highlight 2: Leading bowling spell (only bowlers who actually bowled a delivery)
+  const activeBowlers = innings.bowlers.filter((b) => b.overs !== '0.0' || b.runsConceded > 0);
+  const topBowler = [...activeBowlers].sort(
     (a, b) => b.wickets - a.wickets || a.runsConceded - b.runsConceded,
   )[0];
   const topBowlerBall = topBowler
@@ -301,7 +302,7 @@ export class InningsSummaryService {
             verifiedHighlights: baseHighlights,
           }),
           schema: geminiPolishedHighlightsSchema,
-          maxOutputTokens: 320,
+          maxOutputTokens: 800,
           temperature: 0.2,
         });
 

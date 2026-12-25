@@ -65,7 +65,7 @@ export class GeminiModerationProvider implements ChatModerationProvider {
   private readonly fetchFn: typeof fetch;
 
   constructor(private readonly options: GeminiModerationOptions) {
-    this.model = options.model ?? 'gemini-2.5-flash';
+    this.model = options.model ?? 'gemini-3.5-flash-lite';
     this.timeoutMs = options.timeoutMs ?? 6000;
     this.fetchFn = options.fetchFn ?? fetch;
   }
@@ -96,7 +96,7 @@ export class GeminiModerationProvider implements ChatModerationProvider {
           ],
           generationConfig: {
             temperature: 0,
-            maxOutputTokens: 200,
+            maxOutputTokens: 320,
             responseMimeType: 'application/json',
           },
         }),

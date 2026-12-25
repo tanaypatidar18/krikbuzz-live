@@ -40,7 +40,7 @@ const envSchema = z.object({
   AUTH_RATE_LIMIT_MAX_SIGNUP: z.coerce.number().int().min(1).default(5),
 
   GEMINI_API_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
-  GEMINI_MODEL: z.string().min(1).default('gemini-2.5-flash'),
+  GEMINI_MODEL: z.string().min(1).default('gemini-3.5-flash-lite'),
   VAPID_PUBLIC_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
   VAPID_PRIVATE_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
   VAPID_SUBJECT: z.preprocess(emptyToUndefined, z.string().min(1).optional()),

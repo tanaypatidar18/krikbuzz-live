@@ -174,10 +174,10 @@ export class PrismaCommentaryRepository implements CommentaryRepository {
         status: 'ready',
         ball: { matchId },
       },
-      orderBy: { seq: 'asc' },
+      orderBy: { seq: 'desc' },
       take: limit,
     });
-    return rows.map((row) => ({
+    return rows.reverse().map((row) => ({
       id: row.id,
       ballId: row.ballId,
       seq: row.seq,
@@ -292,7 +292,7 @@ export class CommentaryWorker {
             const rawText = await this.geminiClient.generateText({
               systemInstruction: COMMENTARY_SYSTEM_INSTRUCTION,
               userPrompt: buildCommentaryPrompt(job),
-              maxOutputTokens: 120,
+              maxOutputTokens: 280,
               temperature: 0.4,
             });
             const cleaned = rawText.replace(/\s+/g, ' ').trim().slice(0, 320);

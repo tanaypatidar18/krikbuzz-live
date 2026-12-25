@@ -55,7 +55,7 @@ export class GeminiClient {
   private readonly fetchFn: typeof fetch;
 
   constructor(private readonly options: GeminiClientOptions) {
-    this.model = options.model ?? 'gemini-2.5-flash';
+    this.model = options.model ?? 'gemini-3.5-flash-lite';
     this.defaultTimeoutMs = options.timeoutMs ?? 8000;
     this.maxRetries = Math.max(0, Math.min(3, options.maxRetries ?? 1));
     this.fetchFn = options.fetchFn ?? fetch;
