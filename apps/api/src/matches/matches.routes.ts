@@ -77,7 +77,9 @@ export function createMatchesRouter(options: {
           if (payload.action === 'start') {
             const match = await options.service.getMatchScoreboard(id);
             const intervalMs = payload.intervalMs ?? options.defaultIntervalMs;
-            const started = options.scheduler.start(match.id, intervalMs);
+            const started = options.scheduler.start(match.id, intervalMs, {
+              loopOnComplete: match.slug === 'demo',
+            });
             res.status(200).json({
               status: started ? 'started' : 'already_running',
               intervalMs,

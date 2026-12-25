@@ -63,8 +63,9 @@ function bootstrap(): void {
     }
 
     // Idempotently ensure the `demo` match exists when PostgreSQL is configured.
-    // Continuous auto-simulation is opt-in via admin POST /api/matches/demo/simulate
-    // ({ action: "start" }) so restarts never trigger uncontrolled writes.
+    // Auto-start the always-live `demo` simulator continuously (every <= 3s, looping on
+    // completion) unless explicitly disabled via SIMULATOR_AUTO_START_DEMO=false or NODE_ENV=test.
+    const shouldAutoStartDemo = env.NODE_ENV !== 'test' && (env.SIMULATOR_AUTO_START_DEMO ?? true);
     if (simulatorService) {
       void simulatorService
         .ensureDemoMatch()
@@ -77,6 +78,16 @@ function bootstrap(): void {
                 error instanceof Error ? error.message : 'Unknown error',
               );
             });
+          }
+          if (shouldAutoStartDemo && simulatorScheduler) {
+            const started = simulatorScheduler.start(board.id, env.SIMULATOR_DEFAULT_INTERVAL_MS, {
+              loopOnComplete: true,
+            });
+            if (started) {
+              console.info(
+                `[krikbuzz-api] Auto-started always-live DEMO simulator (match=demo, interval=${env.SIMULATOR_DEFAULT_INTERVAL_MS}ms, loop=true)`,
+              );
+            }
           }
         })
         .catch((error: unknown) => {

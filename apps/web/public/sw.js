@@ -5,15 +5,10 @@
 // - NEVER cache /api/auth/*, /api/users/*, /api/admin/*, /api/push/*, chat, or private endpoints.
 // - NEVER cache requests carrying an Authorization header.
 
-const CACHE_VERSION = 'krikbuzz-shell-v1';
-const STATIC_ASSETS = ['/', '/manifest.json', '/icon.svg'];
+const CACHE_VERSION = 'krikbuzz-shell-v2';
+const STATIC_ASSETS = ['/', '/match/demo', '/manifest.json', '/icon.svg'];
 
-const SENSITIVE_PATH_PREFIXES = [
-  '/api/auth/',
-  '/api/users/',
-  '/api/admin/',
-  '/api/push/',
-];
+const SENSITIVE_PATH_PREFIXES = ['/api/auth/', '/api/users/', '/api/admin/', '/api/push/'];
 
 function isSensitiveUrl(url) {
   const path = url.pathname;
@@ -28,7 +23,10 @@ function isSensitiveUrl(url) {
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_VERSION).then((cache) => cache.addAll(STATIC_ASSETS)).catch(() => undefined),
+    caches
+      .open(CACHE_VERSION)
+      .then((cache) => cache.addAll(STATIC_ASSETS))
+      .catch(() => undefined),
   );
   self.skipWaiting();
 });
@@ -64,13 +62,25 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => caches.match(req).then((cached) => cached || caches.match('/'))),
+        .catch(() =>
+          caches.match(req, { ignoreSearch: true }).then((cached) => {
+            if (cached) return cached;
+            if (url.pathname.startsWith('/match/')) {
+              return caches.match('/match/demo').then((m) => m || caches.match('/'));
+            }
+            return caches.match('/');
+          }),
+        ),
     );
     return;
   }
 
   // Only cache safe static assets (icons, manifest, Next static chunks).
-  if (url.pathname.startsWith('/_next/static/') || url.pathname === '/icon.svg' || url.pathname === '/manifest.json') {
+  if (
+    url.pathname.startsWith('/_next/static/') ||
+    url.pathname === '/icon.svg' ||
+    url.pathname === '/manifest.json'
+  ) {
     event.respondWith(
       caches.match(req).then(
         (cached) =>
@@ -104,7 +114,10 @@ self.addEventListener('push', (event) => {
         payload = {
           title: typeof parsed.title === 'string' ? parsed.title : payload.title,
           body: typeof parsed.body === 'string' ? parsed.body : payload.body,
-          url: typeof parsed.url === 'string' && parsed.url.startsWith('/') ? parsed.url : '/match/demo',
+          url:
+            typeof parsed.url === 'string' && parsed.url.startsWith('/')
+              ? parsed.url
+              : '/match/demo',
           matchId: typeof parsed.matchId === 'string' ? parsed.matchId : 'demo',
           seq: typeof parsed.seq === 'number' ? parsed.seq : 0,
         };
