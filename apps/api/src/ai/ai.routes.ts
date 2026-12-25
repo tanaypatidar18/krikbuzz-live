@@ -1,6 +1,6 @@
 import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
-import { askMatchRequestSchema } from '@krikbuzz/shared';
+import { askMatchRequestSchema, type CommentaryStatusSummary } from '@krikbuzz/shared';
 import { requireRole } from '../middleware/auth.js';
 import { AppError } from '../middleware/error-handler.js';
 import { createAuthRateLimiter } from '../middleware/rate-limit.js';
@@ -21,6 +21,7 @@ export function createAiRouter(options: {
   readonly summaryService: InningsSummaryService;
   readonly simulatorRepo: SimulatorRepository;
   readonly authenticateUser?: RequestHandler | undefined;
+  readonly getCommentaryStatus?: (() => CommentaryStatusSummary) | undefined;
 }): Router {
   const router = Router();
 
@@ -60,7 +61,12 @@ export function createAiRouter(options: {
         throw new AppError(404, 'MATCH_NOT_FOUND', `Match '${id}' was not found.`);
       }
       const commentary = await options.commentaryRepo.listReadyCommentary(match.id, 100);
-      res.status(200).json({ matchId: match.id, commentary });
+      const status = options.getCommentaryStatus?.();
+      res.status(200).json({
+        matchId: match.id,
+        commentary,
+        ...(status ? { status } : {}),
+      });
     } catch (error) {
       next(error);
     }

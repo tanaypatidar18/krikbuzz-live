@@ -2,9 +2,11 @@ import {
   apiErrorResponseSchema,
   askMatchResponseSchema,
   commentaryItemSchema,
+  commentaryStatusSummarySchema,
   inningsSummarySchema,
   type AskMatchResponse,
   type CommentaryItem,
+  type CommentaryStatusSummary,
   type InningsSummary,
 } from '@krikbuzz/shared';
 import { getApiBaseUrl } from './matches';
@@ -52,10 +54,13 @@ export async function askMatchApi(matchId: string, question: string): Promise<As
   return askMatchResponseSchema.parse(raw);
 }
 
-export async function fetchCommentaryApi(
+export async function fetchCommentaryFeedApi(
   matchId: string,
   signal?: AbortSignal,
-): Promise<CommentaryItem[]> {
+): Promise<{
+  readonly commentary: CommentaryItem[];
+  readonly status: CommentaryStatusSummary | null;
+}> {
   const init: RequestInit = { method: 'GET', cache: 'no-store' };
   if (signal) init.signal = signal;
   const response = await fetch(
@@ -63,12 +68,26 @@ export async function fetchCommentaryApi(
     init,
   );
   if (!response.ok) throw await toAiError(response);
-  const raw = (await response.json()) as { commentary?: unknown[] };
-  if (!Array.isArray(raw.commentary)) return [];
-  return raw.commentary
-    .map((item) => commentaryItemSchema.safeParse(item))
-    .filter((res): res is { success: true; data: CommentaryItem } => res.success)
-    .map((res) => res.data);
+  const raw = (await response.json()) as { commentary?: unknown[]; status?: unknown };
+  const commentary = Array.isArray(raw.commentary)
+    ? raw.commentary
+        .map((item) => commentaryItemSchema.safeParse(item))
+        .filter((res): res is { success: true; data: CommentaryItem } => res.success)
+        .map((res) => res.data)
+    : [];
+  const parsedStatus = commentaryStatusSummarySchema.safeParse(raw.status);
+  return {
+    commentary,
+    status: parsedStatus.success ? parsedStatus.data : null,
+  };
+}
+
+export async function fetchCommentaryApi(
+  matchId: string,
+  signal?: AbortSignal,
+): Promise<CommentaryItem[]> {
+  const feed = await fetchCommentaryFeedApi(matchId, signal);
+  return feed.commentary;
 }
 
 export async function fetchInningsSummariesApi(

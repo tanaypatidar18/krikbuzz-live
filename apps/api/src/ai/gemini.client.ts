@@ -3,14 +3,47 @@ import { isConfiguredGeminiKey } from '../chat/chat.moderation.js';
 
 export { isConfiguredGeminiKey };
 
+export type GeminiErrorKind = 'quota_exhausted' | 'rate_limit' | 'auth' | 'provider_error';
+
 export class GeminiProviderError extends Error {
   public readonly retryable: boolean;
+  public readonly kind: GeminiErrorKind;
+  public readonly retryAfterMs: number | null;
 
-  constructor(message: string, retryable = true) {
+  constructor(
+    message: string,
+    retryable = true,
+    kind: GeminiErrorKind = 'provider_error',
+    retryAfterMs: number | null = null,
+  ) {
     super(message);
     this.name = 'GeminiProviderError';
     this.retryable = retryable;
+    this.kind = kind;
+    this.retryAfterMs = retryAfterMs;
   }
+}
+
+function parseRetryDurationMs(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    const secs = Number(trimmed);
+    return Number.isFinite(secs) && secs >= 0 ? Math.round(secs * 1000) : null;
+  }
+  const matches = trimmed.matchAll(/(\d+(?:\.\d+)?)\s*(h|m|s)/gi);
+  let totalMs = 0;
+  let found = false;
+  for (const m of matches) {
+    const value = Number(m[1]);
+    const unit = (m[2] ?? '').toLowerCase();
+    if (!Number.isFinite(value)) continue;
+    found = true;
+    if (unit === 's') totalMs += value * 1000;
+    else if (unit === 'm') totalMs += value * 60_000;
+    else if (unit === 'h') totalMs += value * 3_600_000;
+  }
+  return found && totalMs > 0 ? Math.round(totalMs) : null;
 }
 
 export interface GeminiClientOptions {
@@ -99,10 +132,51 @@ export class GeminiClient {
         continue;
       }
 
-      if (response.status === 429 || response.status >= 500) {
+      if (response.status === 401 || response.status === 403) {
+        throw new GeminiProviderError(
+          `Gemini authentication failed (HTTP ${response.status}). Check GEMINI_API_KEY configuration.`,
+          false,
+          'auth',
+        );
+      }
+
+      if (response.status === 429) {
+        let bodyText = '';
+        try {
+          bodyText = await response.text();
+        } catch {
+          // ignore body read error
+        }
+        const retryMatch = bodyText.match(/retry in\s+([0-9.hms]+)/i);
+        const retryAfterMs =
+          parseRetryDurationMs(response.headers.get('retry-after')) ??
+          parseRetryDurationMs(retryMatch?.[1]);
+        const isDailyQuota =
+          /per[\s_-]*day|daily|free_tier_requests|RESOURCE_EXHAUSTED/i.test(bodyText) &&
+          /day|daily|free_tier_requests|limit:\s*\d+/i.test(bodyText);
+
+        if (isDailyQuota) {
+          throw new GeminiProviderError(
+            'Gemini daily quota exhausted (HTTP 429).',
+            true,
+            'quota_exhausted',
+            retryAfterMs ?? 15 * 60_000,
+          );
+        }
+        lastError = new GeminiProviderError(
+          'Gemini provider returned transient HTTP 429.',
+          true,
+          'rate_limit',
+          retryAfterMs ?? 10_000,
+        );
+        continue;
+      }
+
+      if (response.status >= 500) {
         lastError = new GeminiProviderError(
           `Gemini provider returned transient HTTP ${response.status}.`,
           true,
+          'provider_error',
         );
         continue;
       }

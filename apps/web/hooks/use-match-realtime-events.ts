@@ -4,11 +4,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   chatMessageEventSchema,
   commentaryEventSchema,
+  commentaryStatusEventSchema,
   leaderboardUpdateEventSchema,
   predictionResultEventSchema,
   predictionUpdateEventSchema,
   type ChatMessageEvent,
   type CommentaryEvent,
+  type CommentaryStatusEvent,
   type LeaderboardUpdateEvent,
   type PredictionResultEvent,
   type PredictionUpdateEvent,
@@ -24,7 +26,8 @@ export type NonBallRealtimeEvent =
   | PredictionResultEvent
   | LeaderboardUpdateEvent
   | ChatMessageEvent
-  | CommentaryEvent;
+  | CommentaryEvent
+  | CommentaryStatusEvent;
 
 /**
  * Builds a deterministic deduplication key for non-ball match events so repeated
@@ -42,6 +45,8 @@ export function buildRealtimeEventKey(event: NonBallRealtimeEvent): string {
       return `chat_message:${event.matchId}:${event.id}`;
     case 'commentary':
       return `commentary:${event.matchId}:${event.seq}:${event.commentaryId}`;
+    case 'commentary_status':
+      return `commentary_status:${event.matchId}:${event.provider}:${event.state}:${event.providers.gemini}:${event.providers.groq}:${event.retryAt ?? ''}:${event.timestamp}`;
   }
 }
 
@@ -68,6 +73,9 @@ export function parseNonBallRealtimeEvent(raw: string): NonBallRealtimeEvent | n
   const comm = commentaryEventSchema.safeParse(json);
   if (comm.success) return comm.data;
 
+  const commStatus = commentaryStatusEventSchema.safeParse(json);
+  if (commStatus.success) return commStatus.data;
+
   return null;
 }
 
@@ -78,6 +86,7 @@ export interface UseMatchRealtimeEventsOptions {
   readonly onLeaderboardUpdate?: (event: LeaderboardUpdateEvent) => void;
   readonly onChatMessage?: (event: ChatMessageEvent) => void;
   readonly onCommentary?: (event: CommentaryEvent) => void;
+  readonly onCommentaryStatus?: (event: CommentaryStatusEvent) => void;
   readonly onReconnect?: () => Promise<void> | void;
 }
 
@@ -104,6 +113,7 @@ export function useMatchRealtimeEvents(
     onLeaderboardUpdate,
     onChatMessage,
     onCommentary,
+    onCommentaryStatus,
     onReconnect,
   } = options;
   const [connectionState, setConnectionState] = useState<StreamConnectionState>('connecting');
@@ -114,12 +124,14 @@ export function useMatchRealtimeEvents(
   const onLbUpdRef = useRef(onLeaderboardUpdate);
   const onChatRef = useRef(onChatMessage);
   const onCommRef = useRef(onCommentary);
+  const onCommStatusRef = useRef(onCommentaryStatus);
   const onReconnectRef = useRef(onReconnect);
   onPredUpdRef.current = onPredictionUpdate;
   onPredResRef.current = onPredictionResult;
   onLbUpdRef.current = onLeaderboardUpdate;
   onChatRef.current = onChatMessage;
   onCommRef.current = onCommentary;
+  onCommStatusRef.current = onCommentaryStatus;
   onReconnectRef.current = onReconnect;
 
   const seenKeysRef = useRef<Set<string>>(new Set());
@@ -200,6 +212,9 @@ export function useMatchRealtimeEvents(
             break;
           case 'commentary':
             onCommRef.current?.(parsed);
+            break;
+          case 'commentary_status':
+            onCommStatusRef.current?.(parsed);
             break;
         }
       };

@@ -353,6 +353,55 @@ export const commentaryItemSchema = z.object({
   createdAt: isoTimestampSchema,
 });
 
+export const commentaryProviderStateSchema = z.enum([
+  'idle',
+  'generating',
+  'live',
+  'gemini_active',
+  'groq_backup_active',
+  'limit_reached',
+  'recovering',
+  'quota_paused',
+  'error',
+  'unconfigured',
+]);
+
+export const providerHealthStatusSchema = z.enum([
+  'ok',
+  'quota_exhausted',
+  'rate_limited',
+  'error',
+  'recovering',
+  'unconfigured',
+]);
+
+export const commentaryStatusSummarySchema = z.object({
+  provider: z.enum(['gemini', 'groq']),
+  state: commentaryProviderStateSchema,
+  retryAt: isoTimestampSchema.nullable(),
+  message: z.string().max(240).nullable(),
+  providers: z
+    .object({
+      gemini: providerHealthStatusSchema,
+      groq: providerHealthStatusSchema,
+    })
+    .optional(),
+});
+
+export const commentaryStatusEventSchema = z.object({
+  type: z.literal('commentary_status'),
+  matchId: idSchema,
+  provider: z.enum(['gemini', 'groq']),
+  state: commentaryProviderStateSchema,
+  retryAt: isoTimestampSchema.nullable(),
+  message: z.string().max(240).nullable(),
+  providers: z.object({
+    gemini: providerHealthStatusSchema,
+    groq: providerHealthStatusSchema,
+  }),
+  timestamp: isoTimestampSchema,
+});
+
 export const askMatchRequestSchema = z
   .object({
     question: z
@@ -553,6 +602,7 @@ export const realtimeEventSchema = z.discriminatedUnion('type', [
   leaderboardUpdateEventSchema,
   chatMessageEventSchema,
   commentaryEventSchema,
+  commentaryStatusEventSchema,
 ]);
 
 export const wsClientMessageSchema = z.discriminatedUnion('type', [

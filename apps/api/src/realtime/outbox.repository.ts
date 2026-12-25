@@ -107,7 +107,7 @@ export class PrismaOutboxRepository implements OutboxRepository {
   }
 
   async markPublished(id: string): Promise<void> {
-    await this.prisma.outboxEvent.update({
+    await this.prisma.outboxEvent.updateMany({
       where: { id },
       data: {
         status: 'published',
@@ -123,7 +123,7 @@ export class PrismaOutboxRepository implements OutboxRepository {
     nextAttemptAt: Date,
     errorMessage: string,
   ): Promise<void> {
-    await this.prisma.outboxEvent.update({
+    await this.prisma.outboxEvent.updateMany({
       where: { id },
       data: {
         attempts,
@@ -134,7 +134,7 @@ export class PrismaOutboxRepository implements OutboxRepository {
   }
 
   async markFailed(id: string, attempts: number, errorMessage: string): Promise<void> {
-    await this.prisma.outboxEvent.update({
+    await this.prisma.outboxEvent.updateMany({
       where: { id },
       data: {
         status: 'failed',

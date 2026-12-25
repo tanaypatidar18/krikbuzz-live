@@ -1,9 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
 import { buildVerifiedAskFacts, classifyAskIntent } from '../src/ai/ask.service.js';
-import { buildCommentaryPrompt, type PendingCommentaryJob } from '../src/ai/commentary.worker.js';
+import {
+  buildCommentaryPrompt,
+  CommentaryWorker,
+  PrismaCommentaryRepository,
+  type CommentaryRepository,
+  type PendingCommentaryJob,
+} from '../src/ai/commentary.worker.js';
 import { GeminiClient, GeminiProviderError } from '../src/ai/gemini.client.js';
 import { buildVerifiedInningsHighlights } from '../src/ai/summary.service.js';
+import { PrismaOutboxRepository } from '../src/realtime/outbox.repository.js';
 import { reconstructMatchScoreboard } from '../src/simulator/simulator.engine.js';
 import { InMemorySimulatorRepository } from './helpers/in-memory-simulator.js';
 
@@ -137,5 +145,100 @@ describe('Phase 8 — Gemini AI unit tests', () => {
         schema: z.object({ ok: z.boolean() }),
       }),
     ).rejects.toBeInstanceOf(GeminiProviderError);
+  });
+
+  it('survives cascade-deleted commentary/outbox rows during demo loop reset without crashing', async () => {
+    const commentaryUpdateMany = vi.fn(async () => ({ count: 0 }));
+    const mockCommentaryPrisma = {
+      commentary: {
+        updateMany: commentaryUpdateMany,
+        update: vi.fn(() => {
+          throw new Error('Must use updateMany to avoid P2025');
+        }),
+      },
+    } as unknown as PrismaClient;
+
+    const commRepo = new PrismaCommentaryRepository(mockCommentaryPrisma);
+    await expect(
+      commRepo.scheduleRetry('deleted-id', 1, new Date(), 'HTTP 429'),
+    ).resolves.toBeUndefined();
+    await expect(commRepo.markFailed('deleted-id', 5, 'HTTP 429')).resolves.toBeUndefined();
+    expect(commentaryUpdateMany).toHaveBeenCalledTimes(2);
+
+    const outboxUpdateMany = vi.fn(async () => ({ count: 0 }));
+    const mockOutboxPrisma = {
+      outboxEvent: {
+        updateMany: outboxUpdateMany,
+        update: vi.fn(() => {
+          throw new Error('Must use updateMany to avoid P2025');
+        }),
+      },
+    } as unknown as PrismaClient;
+
+    const outboxRepo = new PrismaOutboxRepository(mockOutboxPrisma);
+    await expect(outboxRepo.markPublished('deleted-id')).resolves.toBeUndefined();
+    await expect(
+      outboxRepo.scheduleRetry('deleted-id', 1, new Date(), 'transient'),
+    ).resolves.toBeUndefined();
+    await expect(outboxRepo.markFailed('deleted-id', 5, 'failed')).resolves.toBeUndefined();
+    expect(outboxUpdateMany).toHaveBeenCalledTimes(3);
+
+    // Even if a custom repository throws P2025, CommentaryWorker must NOT crash the process.
+    const throwingRepo: CommentaryRepository = {
+      enqueueJobForBall: vi.fn(async () => undefined),
+      fetchPendingJobs: vi.fn(async () => [
+        {
+          id: 'gone-job',
+          ballId: 'gone-ball',
+          matchId: 'demo',
+          seq: 1,
+          attempts: 4,
+          context: {
+            matchName: 'Demo',
+            battingTeam: 'Alpha',
+            inningsNumber: 1,
+            overNumber: 0,
+            ballNumber: 1,
+            batter: 'A',
+            bowler: 'B',
+            runsBat: 0,
+            extras: 0,
+            extraType: 'none',
+            totalRuns: 0,
+            isLegal: true,
+            isWicket: false,
+            wicketType: null,
+            dismissedBatter: null,
+            scoreRuns: 0,
+            scoreWickets: 0,
+            legalBalls: 1,
+          },
+        },
+      ]),
+      markReady: vi.fn(async () => null),
+      scheduleRetry: vi.fn(async () => {
+        throw new Error('P2025');
+      }),
+      markFailed: vi.fn(async () => {
+        throw new Error('P2025');
+      }),
+      listReadyCommentary: vi.fn(async () => []),
+    };
+
+    const failingGemini = new GeminiClient({
+      apiKey: 'mock-valid-key-length-over-20-chars',
+      maxRetries: 0,
+      fetchFn: vi.fn(async () => new Response('rate limited', { status: 429 })),
+    });
+    const worker = new CommentaryWorker(throwingRepo, failingGemini, undefined, {
+      maxAttempts: 5,
+    });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(worker.processPending()).resolves.toEqual({ completed: 0, retried: 1 });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

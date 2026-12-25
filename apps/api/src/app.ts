@@ -6,6 +6,10 @@ import { API_ROUTES, type HealthResponse } from '@krikbuzz/shared';
 import { createAiRouter } from './ai/ai.routes.js';
 import { AskMatchService } from './ai/ask.service.js';
 import {
+  createCommentaryProvider,
+  type CommentaryProvider,
+} from './ai/commentary.provider.js';
+import {
   CommentaryWorker,
   PrismaCommentaryRepository,
   type CommentaryRepository,
@@ -92,6 +96,7 @@ export interface CreateAppOptions {
   readonly chatRateLimiter?: ChatRateLimiter | undefined;
   readonly chatModerationProvider?: ChatModerationProvider | undefined;
   readonly geminiClient?: GeminiClient | undefined;
+  readonly commentaryProvider?: CommentaryProvider | undefined;
   readonly commentaryRepository?: CommentaryRepository | undefined;
   readonly summaryRepository?: InningsSummaryRepository | undefined;
   readonly pushRepository?: PushSubscriptionRepository | undefined;
@@ -284,7 +289,9 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
         : null);
 
     if (commentaryRepo) {
-      commentaryWorker = new CommentaryWorker(commentaryRepo, geminiClient, eventBus);
+      const commentaryProvider =
+        options.commentaryProvider ?? createCommentaryProvider(env, geminiClient);
+      commentaryWorker = new CommentaryWorker(commentaryRepo, commentaryProvider, eventBus);
     }
 
     if (summaryRepo) {
@@ -453,6 +460,7 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
 
     if (commentaryRepo && summaryService) {
       const askService = new AskMatchService(simulatorRepository, geminiClient);
+      const activeCommentaryWorker = commentaryWorker;
       app.use(
         '/api/matches',
         createAiRouter({
@@ -461,6 +469,9 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
           summaryService,
           simulatorRepo: simulatorRepository,
           authenticateUser,
+          ...(activeCommentaryWorker
+            ? { getCommentaryStatus: () => activeCommentaryWorker.getStatus() }
+            : {}),
         }),
       );
     }

@@ -15,6 +15,10 @@ import type {
   chatModerationStatusSchema,
   commentaryEventSchema,
   commentaryItemSchema,
+  commentaryProviderStateSchema,
+  commentaryStatusEventSchema,
+  commentaryStatusSummarySchema,
+  providerHealthStatusSchema,
   dataFreshnessStatusSchema,
   extraTypeSchema,
   healthResponseSchema,
@@ -111,6 +115,10 @@ export type ModerationCategory = z.infer<typeof moderationCategorySchema>;
 export type ModerationDecision = z.infer<typeof moderationDecisionSchema>;
 export type CommentaryEvent = z.infer<typeof commentaryEventSchema>;
 export type CommentaryItem = z.infer<typeof commentaryItemSchema>;
+export type CommentaryProviderState = z.infer<typeof commentaryProviderStateSchema>;
+export type ProviderHealthStatus = z.infer<typeof providerHealthStatusSchema>;
+export type CommentaryStatusSummary = z.infer<typeof commentaryStatusSummarySchema>;
+export type CommentaryStatusEvent = z.infer<typeof commentaryStatusEventSchema>;
 export type AskMatchRequest = z.infer<typeof askMatchRequestSchema>;
 export type AskMatchResponse = z.infer<typeof askMatchResponseSchema>;
 export type SummaryHighlight = z.infer<typeof summaryHighlightSchema>;

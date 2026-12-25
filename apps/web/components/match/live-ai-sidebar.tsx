@@ -2,9 +2,16 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { Sparkles, Trophy } from 'lucide-react';
-import type { CommentaryEvent, CommentaryItem, InningsSummary } from '@krikbuzz/shared';
+import type {
+  CommentaryEvent,
+  CommentaryItem,
+  CommentaryStatusEvent,
+  CommentaryStatusSummary,
+  InningsSummary,
+  ProviderHealthStatus,
+} from '@krikbuzz/shared';
 import { useMatchRealtimeEvents } from '@/hooks/use-match-realtime-events';
-import { fetchCommentaryApi, fetchInningsSummariesApi } from '@/lib/api/ai';
+import { fetchCommentaryFeedApi, fetchInningsSummariesApi } from '@/lib/api/ai';
 import { Card, CardContent, CardHeader, EmptyState, StatusBadge } from '@/components/ui';
 import { CommentaryPanel } from './commentary-panel';
 import { DEMO_MATCH_DATA } from '@/data/mock/match';
@@ -20,16 +27,18 @@ export function LiveAiSidebar({
 }) {
   const [items, setItems] = useState<readonly CommentaryItem[]>([]);
   const [summaries, setSummaries] = useState<readonly InningsSummary[]>([]);
+  const [providerStatus, setProviderStatus] = useState<CommentaryStatusSummary | null>(null);
   const [loading, setLoading] = useState(true);
 
   const loadAll = useCallback(
     async (signal?: AbortSignal) => {
       try {
-        const [comm, sum] = await Promise.all([
-          fetchCommentaryApi(matchId, signal),
+        const [commFeed, sum] = await Promise.all([
+          fetchCommentaryFeedApi(matchId, signal),
           fetchInningsSummariesApi(matchId, signal),
         ]);
-        setItems(comm);
+        setItems(commFeed.commentary);
+        setProviderStatus(commFeed.status);
         setSummaries(sum);
       } catch {
         // Keep honest empty/offline state on failure.
@@ -63,11 +72,25 @@ export function LiveAiSidebar({
         },
       ].sort((a, b) => a.seq - b.seq);
     });
+    setProviderStatus((prev) =>
+      prev ? { ...prev, state: 'live', retryAt: null, message: null } : prev,
+    );
+  }, []);
+
+  const handleCommentaryStatusEvent = useCallback((event: CommentaryStatusEvent) => {
+    setProviderStatus({
+      provider: event.provider,
+      state: event.state,
+      retryAt: event.retryAt,
+      message: event.message,
+      providers: event.providers,
+    });
   }, []);
 
   useMatchRealtimeEvents({
     matchId,
     onCommentary: handleCommentaryEvent,
+    onCommentaryStatus: handleCommentaryStatusEvent,
     onReconnect: () => loadAll(),
   });
 
@@ -93,29 +116,127 @@ export function LiveAiSidebar({
     return <CommentaryPanel entries={DEMO_MATCH_DATA.aiCommentary} />;
   }
 
+  const formatHealthLabel = (name: string, health: ProviderHealthStatus | undefined): string => {
+    if (health === 'quota_exhausted' || health === 'rate_limited') return `${name}: Quota Exhausted`;
+    if (health === 'recovering') return `${name}: Recovering`;
+    if (health === 'error') return `${name}: Unavailable`;
+    if (health === 'unconfigured') return `${name}: Not Configured`;
+    return `${name}: Ready`;
+  };
+
+  const badgeMeta = (() => {
+    const state = providerStatus?.state;
+    if (state === 'limit_reached' || state === 'quota_paused') {
+      return { tone: 'warning' as const, label: 'AI Commentary Limit Reached' };
+    }
+    if (state === 'recovering') {
+      return { tone: 'warning' as const, label: 'AI Commentary Recovering' };
+    }
+    if (state === 'error' || state === 'unconfigured') {
+      return { tone: 'danger' as const, label: 'AI Commentary Unavailable' };
+    }
+    if (state === 'groq_backup_active') {
+      return { tone: 'info' as const, label: 'Groq Backup Active' };
+    }
+    if (state === 'gemini_active' || state === 'live' || items.length > 0) {
+      return { tone: 'live' as const, label: 'Gemini Active' };
+    }
+    return { tone: 'neutral' as const, label: 'Generating' };
+  })();
+
+  const isLimitReached =
+    providerStatus?.state === 'limit_reached' || providerStatus?.state === 'quota_paused';
+  const isUnavailable =
+    providerStatus?.state === 'error' || providerStatus?.state === 'unconfigured';
+
+  const providerLabel =
+    providerStatus?.state === 'groq_backup_active'
+      ? 'Groq backup commentary (Gemini primary on cooldown)'
+      : 'Gemini primary · Groq automatic backup (seq-linked)';
+
+  const emptyStateCopy = (() => {
+    if (isLimitReached) {
+      return {
+        title: 'AI Commentary Limit Reached',
+        description:
+          'Both AI providers have reached their usage limits. Live scores are still updating. AI commentary will resume automatically when service becomes available.',
+      };
+    }
+    if (providerStatus?.state === 'recovering') {
+      return {
+        title: 'AI Commentary Recovering',
+        description:
+          'Testing AI provider availability. Live scores continue updating normally.',
+      };
+    }
+    if (isUnavailable) {
+      return {
+        title: 'AI Commentary Unavailable',
+        description:
+          providerStatus?.message ??
+          'AI commentary providers are temporarily unavailable. Live scores are still updating.',
+      };
+    }
+    return {
+      title: 'Generating AI commentary',
+      description:
+        'Commentary appears asynchronously after deliveries are persisted and processed by AI.',
+    };
+  })();
+
   return (
     <div className="space-y-6">
       <Card>
         <CardHeader
           title="AI Commentary"
-          description="Asynchronous Gemini ball-by-ball commentary (seq-linked)"
+          description={providerLabel}
           action={
-            <StatusBadge tone={items.length > 0 ? 'live' : 'neutral'}>
+            <StatusBadge tone={badgeMeta.tone}>
               <span className="inline-flex items-center gap-1">
                 <Sparkles className="h-3 w-3 text-accent" aria-hidden="true" />
-                {items.length > 0 ? `${items.length} Live` : 'Waiting'}
+                {badgeMeta.label}
               </span>
             </StatusBadge>
           }
         />
         <CardContent className="max-h-[420px] space-y-3 overflow-y-auto">
+          {isLimitReached && items.length > 0 ? (
+            <div
+              role="status"
+              className="space-y-2 rounded-lg border border-extra/35 bg-extra/10 p-3.5"
+            >
+              <p className="text-xs font-semibold text-ink-primary">AI Commentary Limit Reached</p>
+              <p className="text-xs leading-relaxed text-ink-secondary">
+                Both AI providers have reached their usage limits. Live scores are still updating.
+                AI commentary will resume automatically when service becomes available.
+              </p>
+              <div className="flex flex-wrap gap-2 text-[10px] font-medium text-ink-muted">
+                <span className="rounded border border-line-strong bg-elevated px-2 py-0.5">
+                  {formatHealthLabel('Gemini', providerStatus?.providers?.gemini)}
+                </span>
+                <span className="rounded border border-line-strong bg-elevated px-2 py-0.5">
+                  {formatHealthLabel('Groq', providerStatus?.providers?.groq)}
+                </span>
+              </div>
+            </div>
+          ) : null}
+
           {loading ? (
             <p className="text-xs text-ink-muted">Loading AI commentary...</p>
           ) : items.length === 0 ? (
-            <EmptyState
-              title="No AI commentary yet"
-              description="Commentary appears asynchronously after deliveries are persisted and processed by Gemini."
-            />
+            <div className="space-y-3">
+              <EmptyState title={emptyStateCopy.title} description={emptyStateCopy.description} />
+              {isLimitReached ? (
+                <div className="flex flex-wrap justify-center gap-2 text-[10px] font-medium text-ink-muted">
+                  <span className="rounded border border-line-strong bg-elevated px-2 py-0.5">
+                    {formatHealthLabel('Gemini', providerStatus?.providers?.gemini)}
+                  </span>
+                  <span className="rounded border border-line-strong bg-elevated px-2 py-0.5">
+                    {formatHealthLabel('Groq', providerStatus?.providers?.groq)}
+                  </span>
+                </div>
+              ) : null}
+            </div>
           ) : (
             [...items]
               .sort((a, b) => b.seq - a.seq)
