@@ -5,7 +5,7 @@
 // - NEVER cache /api/auth/*, /api/users/*, /api/admin/*, /api/push/*, chat, or private endpoints.
 // - NEVER cache requests carrying an Authorization header.
 
-const CACHE_VERSION = 'krikbuzz-shell-v2';
+const CACHE_VERSION = 'krikbuzz-shell-v3';
 const STATIC_ASSETS = ['/', '/match/demo', '/manifest.json', '/icon.svg'];
 
 const SENSITIVE_PATH_PREFIXES = ['/api/auth/', '/api/users/', '/api/admin/', '/api/push/'];
@@ -46,9 +46,12 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   if (req.headers.has('Authorization')) return;
+  if (req.headers.get('upgrade')?.toLowerCase() === 'websocket') return;
 
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  // Never cache or intercept live API endpoints or WebSocket upgrades.
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws')) return;
   if (isSensitiveUrl(url)) return;
 
   // Network-first for HTML pages; fall back to cached shell when offline.

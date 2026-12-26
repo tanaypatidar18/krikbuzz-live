@@ -166,6 +166,28 @@ export class PushNotificationService {
     };
   }
 
+  async getStatusForGuest(guestTokenHash: string | null): Promise<PushStatusResponse> {
+    if (!guestTokenHash) {
+      return {
+        configured: this.isConfigured,
+        publicKey: this.publicKey,
+        subscribedCount: 0,
+        matchIds: [],
+      };
+    }
+    const subs = await this.repo.listByGuest(guestTokenHash);
+    const active = subs.filter((s) => s.enabled);
+    const matchIds = Array.from(
+      new Set(active.map((s) => s.matchId).filter((id): id is string => Boolean(id))),
+    );
+    return {
+      configured: this.isConfigured,
+      publicKey: this.publicKey,
+      subscribedCount: active.length,
+      matchIds,
+    };
+  }
+
   /**
    * Idempotently enqueues a durable wicket notification job in PostgreSQL.
    * Ignores non-wickets and non-dismissal `retired_hurt` events.

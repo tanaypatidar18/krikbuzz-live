@@ -25,10 +25,11 @@ export function createAiRouter(options: {
 }): Router {
   const router = Router();
 
+  // Generous rolling anti-abuse safeguard (no daily/session question quota and NOT Fan Zone's 5/10s chat limit).
   const askLimiter = createAuthRateLimiter({
     windowMs: 60_000,
-    max: 20,
-    message: 'Too many Ask the Match requests. Please wait a minute and try again.',
+    max: 60,
+    message: 'Too many Ask the Match requests in a short time. Please wait a moment and try again.',
   });
 
   // Required exact contract: POST /api/matches/:id/ask -> { answer }

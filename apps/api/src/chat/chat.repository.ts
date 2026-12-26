@@ -1,9 +1,12 @@
 import type { PrismaClient } from '@prisma/client';
 import type { ChatHistoryResponse, ChatMessageItem } from '@krikbuzz/shared';
+import { deriveGuestDisplayName, deriveGuestLeaderboardId } from '../predictions/guest-identity.js';
 
 export interface CreateApprovedChatInput {
   readonly matchId: string;
-  readonly userId: string;
+  readonly userId?: string | undefined;
+  readonly guestTokenHash?: string | undefined;
+  readonly guestDisplayName?: string | undefined;
   readonly text: string;
 }
 
@@ -38,20 +41,65 @@ export function decodeChatCursor(raw: string): ChatCursor | null {
   return { createdAt: date, id };
 }
 
+function mapChatRow(row: {
+  id: string;
+  matchId: string;
+  userId: string | null;
+  guestTokenHash: string | null;
+  guestDisplayName: string | null;
+  text: string;
+  createdAt: Date;
+  user: { name: string } | null;
+}): ChatMessageItem {
+  if (row.userId) {
+    return {
+      id: row.id,
+      matchId: row.matchId,
+      userId: row.userId,
+      displayName: row.user?.name ?? 'Fan',
+      text: row.text,
+      createdAt: row.createdAt.toISOString(),
+    };
+  }
+  const hash = row.guestTokenHash ?? '';
+  return {
+    id: row.id,
+    matchId: row.matchId,
+    userId: deriveGuestLeaderboardId(hash),
+    displayName: row.guestDisplayName ?? deriveGuestDisplayName(hash),
+    text: row.text,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
 export class PrismaChatRepository implements ChatRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
   async createApprovedMessage(input: CreateApprovedChatInput): Promise<ChatMessageItem> {
     const row = await this.prisma.chatMessage.create({
-      data: {
-        matchId: input.matchId,
-        userId: input.userId,
-        text: input.text,
-      },
+      data: input.userId
+        ? {
+            matchId: input.matchId,
+            userId: input.userId,
+            guestTokenHash: null,
+            guestDisplayName: null,
+            text: input.text,
+          }
+        : {
+            matchId: input.matchId,
+            userId: null,
+            guestTokenHash: input.guestTokenHash ?? null,
+            guestDisplayName:
+              input.guestDisplayName ??
+              (input.guestTokenHash ? deriveGuestDisplayName(input.guestTokenHash) : null),
+            text: input.text,
+          },
       select: {
         id: true,
         matchId: true,
         userId: true,
+        guestTokenHash: true,
+        guestDisplayName: true,
         text: true,
         createdAt: true,
         user: {
@@ -62,14 +110,7 @@ export class PrismaChatRepository implements ChatRepository {
       },
     });
 
-    return {
-      id: row.id,
-      matchId: row.matchId,
-      userId: row.userId,
-      displayName: row.user.name,
-      text: row.text,
-      createdAt: row.createdAt.toISOString(),
-    };
+    return mapChatRow(row);
   }
 
   async getChatHistory(params: {
@@ -97,6 +138,8 @@ export class PrismaChatRepository implements ChatRepository {
         id: true,
         matchId: true,
         userId: true,
+        guestTokenHash: true,
+        guestDisplayName: true,
         text: true,
         createdAt: true,
         user: {
@@ -116,14 +159,7 @@ export class PrismaChatRepository implements ChatRepository {
 
     return {
       matchId: params.matchId,
-      messages: chronological.map((row) => ({
-        id: row.id,
-        matchId: row.matchId,
-        userId: row.userId,
-        displayName: row.user.name,
-        text: row.text,
-        createdAt: row.createdAt.toISOString(),
-      })),
+      messages: chronological.map(mapChatRow),
       nextCursor: hasMore && oldest ? encodeChatCursor(oldest.createdAt, oldest.id) : null,
       hasMore,
     };

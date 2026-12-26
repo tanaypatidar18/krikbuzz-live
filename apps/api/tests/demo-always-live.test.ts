@@ -8,9 +8,10 @@ import {
 } from './helpers/in-memory-simulator.js';
 
 describe('Mandatory Requirement E — Always-Live DEMO Simulator', () => {
-  it('defaults SIMULATOR_DEFAULT_INTERVAL_MS to 5000ms (1 ball per 5 seconds)', () => {
+  it('defaults SIMULATOR_DEFAULT_INTERVAL_MS to 2500ms (<= 3000ms Accijob requirement)', () => {
     const env = getEnv({ NODE_ENV: 'test' });
-    expect(env.SIMULATOR_DEFAULT_INTERVAL_MS).toBe(5000);
+    expect(env.SIMULATOR_DEFAULT_INTERVAL_MS).toBeLessThanOrEqual(3000);
+    expect(env.SIMULATOR_DEFAULT_INTERVAL_MS).toBe(2500);
   });
 
   it('loops demo simulator indefinitely across match completion (incrementing currentCycle)', async () => {

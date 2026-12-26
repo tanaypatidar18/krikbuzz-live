@@ -103,6 +103,30 @@ export function getWebSocketBaseUrl(): string {
   return getPublicEnv().NEXT_PUBLIC_WS_URL.replace(/\/+$/, '');
 }
 
+export async function checkApiHealth(signal?: AbortSignal): Promise<boolean> {
+  try {
+    const init: RequestInit = { method: 'GET', cache: 'no-store' };
+    if (signal) init.signal = signal;
+    const response = await fetch(`${getApiBaseUrl()}/api/health`, init);
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchMatchesList(signal?: AbortSignal): Promise<ApiMatchScoreboard[]> {
+  const init: RequestInit = { method: 'GET', cache: 'no-store' };
+  if (signal) init.signal = signal;
+  const response = await fetch(`${getApiBaseUrl()}/api/matches`, init);
+
+  if (!response.ok) {
+    throw new Error(`Unable to fetch matches (${response.status}).`);
+  }
+
+  const data = (await response.json()) as { matches?: ApiMatchScoreboard[] };
+  return Array.isArray(data.matches) ? data.matches : [];
+}
+
 export async function fetchMatchScoreboard(
   matchId: string,
   signal?: AbortSignal,
@@ -157,11 +181,27 @@ export function parseBallBroadcastEvent(raw: string): BallBroadcastEvent | null 
 }
 
 export function calculateReconnectDelayMs(attempt: number): number {
-  const baseMs = 500;
-  const maxMs = 15_000;
+  const baseMs = 1000;
+  const maxMs = 10_000;
   const exp = Math.min(maxMs, baseMs * 2 ** Math.max(0, attempt));
-  const jitter = exp * 0.3 * Math.random();
-  return Math.round(exp + jitter);
+  const jitter = exp * 0.15 * Math.random();
+  return Math.round(Math.min(maxMs, exp + jitter));
+}
+
+/**
+ * Reconciles local sequence tracking against an authoritative scoreboard snapshot.
+ * If the server legitimately reset/looped the match to a lower sequence (e.g. demo
+ * cycle rollover from seq 180 -> 12), resets local tracking so new-cycle deliveries
+ * are not silently discarded as duplicates.
+ */
+export function resolveNextSequenceFromScoreboard(
+  currentSeq: number,
+  freshLastSeq: number,
+): { readonly nextSeq: number; readonly didReset: boolean } {
+  if (freshLastSeq < currentSeq) {
+    return { nextSeq: Math.max(0, freshLastSeq), didReset: true };
+  }
+  return { nextSeq: Math.max(currentSeq, freshLastSeq), didReset: false };
 }
 
 export function formatOversFromLegalBalls(legalBalls: number): string {

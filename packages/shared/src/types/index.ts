@@ -16,6 +16,7 @@ import type {
   commentaryEventSchema,
   commentaryItemSchema,
   commentaryProviderStateSchema,
+  commentarySourceSchema,
   commentaryStatusEventSchema,
   commentaryStatusSummarySchema,
   providerHealthStatusSchema,
@@ -115,6 +116,7 @@ export type ModerationCategory = z.infer<typeof moderationCategorySchema>;
 export type ModerationDecision = z.infer<typeof moderationDecisionSchema>;
 export type CommentaryEvent = z.infer<typeof commentaryEventSchema>;
 export type CommentaryItem = z.infer<typeof commentaryItemSchema>;
+export type CommentarySource = z.infer<typeof commentarySourceSchema>;
 export type CommentaryProviderState = z.infer<typeof commentaryProviderStateSchema>;
 export type ProviderHealthStatus = z.infer<typeof providerHealthStatusSchema>;
 export type CommentaryStatusSummary = z.infer<typeof commentaryStatusSummarySchema>;

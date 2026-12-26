@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { type Express, type RequestHandler, type Response } from 'express';
@@ -5,10 +6,7 @@ import helmet from 'helmet';
 import { API_ROUTES, type HealthResponse } from '@krikbuzz/shared';
 import { createAiRouter } from './ai/ai.routes.js';
 import { AskMatchService } from './ai/ask.service.js';
-import {
-  createCommentaryProvider,
-  type CommentaryProvider,
-} from './ai/commentary.provider.js';
+import { createCommentaryProvider, type CommentaryProvider } from './ai/commentary.provider.js';
 import {
   CommentaryWorker,
   PrismaCommentaryRepository,
@@ -25,8 +23,9 @@ import { AuthService } from './auth/auth.service.js';
 import type { JwtConfig } from './auth/jwt.js';
 import { PrismaUserRepository, type UserRepository } from './auth/repository.js';
 import {
-  FailClosedModerationProvider,
   GeminiModerationProvider,
+  LayeredModerationProvider,
+  LocalFallbackModerationProvider,
   type ChatModerationProvider,
 } from './chat/chat.moderation.js';
 import {
@@ -40,7 +39,11 @@ import { ChatService } from './chat/chat.service.js';
 import { getAllowedOrigins, getJwtSecret, type ApiEnv } from './config/env.js';
 import { checkDatabaseHealth, getPrismaClient } from './db/prisma.js';
 import { createMatchesRouter } from './matches/matches.routes.js';
-import { createAuthenticateUser, requireRole } from './middleware/auth.js';
+import {
+  createAuthenticateUser,
+  createOptionalAuthenticateUser,
+  requireRole,
+} from './middleware/auth.js';
 import { errorHandler } from './middleware/error-handler.js';
 import { notFoundHandler } from './middleware/not-found.js';
 import {
@@ -78,6 +81,11 @@ import {
   type RealtimeEventBus,
 } from './realtime/realtime.bus.js';
 import { RealtimeMetrics } from './realtime/realtime.metrics.js';
+import {
+  InMemoryMatchViewerPresence,
+  RedisMatchViewerPresence,
+  type MatchViewerPresence,
+} from './realtime/viewer-presence.js';
 import { PrismaSimulatorLock, type SimulatorLock } from './simulator/simulator.lock.js';
 import {
   PrismaSimulatorRepository,
@@ -106,6 +114,7 @@ export interface CreateAppOptions {
   readonly outboxRepository?: OutboxRepository | undefined;
   readonly eventBus?: RealtimeEventBus | undefined;
   readonly realtimeMetrics?: RealtimeMetrics | undefined;
+  readonly viewerPresence?: MatchViewerPresence | undefined;
   readonly outboxPollIntervalMs?: number | undefined;
   readonly dbHealthCheck?:
     (() => Promise<'connected' | 'disconnected' | 'unconfigured'>) | undefined;
@@ -127,6 +136,7 @@ export interface AppBundle {
   readonly outboxPublisher: OutboxPublisher | null;
   readonly eventBus: RealtimeEventBus;
   readonly realtimeMetrics: RealtimeMetrics;
+  readonly viewerPresence: MatchViewerPresence;
 }
 
 export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): AppBundle {
@@ -139,6 +149,14 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
       ? new RedisEventBus(env.REDIS_URL, realtimeMetrics)
       : new InMemoryEventBus());
   realtimeMetrics.redisStatus = eventBus.status;
+  const viewerPresence: MatchViewerPresence =
+    options.viewerPresence ??
+    (eventBus instanceof RedisEventBus
+      ? new RedisMatchViewerPresence(
+          () => eventBus.getCommandClient(),
+          `api-${randomUUID().slice(0, 8)}`,
+        )
+      : new InMemoryMatchViewerPresence());
 
   app.disable('x-powered-by');
   app.use(helmet());
@@ -193,6 +211,8 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
   app.get(API_ROUTES.apiV1Health, sendDetailedHealth);
 
   let authenticateUser: RequestHandler | undefined;
+  let optionalAuthenticateUser: RequestHandler | undefined;
+  let userRepo: UserRepository | null = null;
   if (env.JWT_SECRET) {
     const jwtConfig: JwtConfig = {
       secret: getJwtSecret(env),
@@ -201,12 +221,13 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
       audience: env.JWT_AUDIENCE,
     };
 
-    const userRepo = options.userRepository ?? new PrismaUserRepository(getPrismaClient());
+    userRepo = options.userRepository ?? new PrismaUserRepository(getPrismaClient());
     const authService = new AuthService(userRepo, {
       jwt: jwtConfig,
       saltRounds: env.BCRYPT_SALT_ROUNDS,
     });
     authenticateUser = createAuthenticateUser(jwtConfig, env.AUTH_COOKIE_NAME);
+    optionalAuthenticateUser = createOptionalAuthenticateUser(jwtConfig, env.AUTH_COOKIE_NAME);
 
     app.use('/api/auth', createAuthRouter(authService, env));
     app.use('/api/users', createUserRouter(authService, authenticateUser));
@@ -291,7 +312,13 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
     if (commentaryRepo) {
       const commentaryProvider =
         options.commentaryProvider ?? createCommentaryProvider(env, geminiClient);
-      commentaryWorker = new CommentaryWorker(commentaryRepo, commentaryProvider, eventBus);
+      const enableViewerGating =
+        Boolean(options.viewerPresence) ||
+        Boolean(env.DATABASE_URL && !options.simulatorRepository);
+      commentaryWorker = new CommentaryWorker(commentaryRepo, commentaryProvider, eventBus, {
+        primaryProvider: env.AI_COMMENTARY_PROVIDER,
+        ...(enableViewerGating ? { viewerPresence } : {}),
+      });
     }
 
     if (summaryRepo) {
@@ -321,6 +348,12 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
           service: pushService,
           simulatorRepo: simulatorRepository,
           authenticateUser,
+          ...(userRepo
+            ? {
+                userExistsCheck: async (userId: string) =>
+                  Boolean(await userRepo?.findById(userId)),
+              }
+            : {}),
         }),
       );
     }
@@ -415,6 +448,13 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
         createPredictionsRouter({
           service: predictionsService,
           authenticateUser,
+          optionalAuthenticateUser,
+          ...(userRepo
+            ? {
+                userExistsCheck: async (userId: string) =>
+                  Boolean(await userRepo?.findById(userId)),
+              }
+            : {}),
         }),
       );
     }
@@ -432,14 +472,18 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
           ? new RedisChatRateLimiter(env.REDIS_URL)
           : new InMemoryChatRateLimiter());
 
+      const localFallbackModeration = new LocalFallbackModerationProvider();
       const moderationProvider =
         options.chatModerationProvider ??
-        (isConfiguredGeminiKey(env.GEMINI_API_KEY)
-          ? new GeminiModerationProvider({
-              apiKey: env.GEMINI_API_KEY,
-              model: env.GEMINI_MODEL,
-            })
-          : new FailClosedModerationProvider());
+        new LayeredModerationProvider(
+          isConfiguredGeminiKey(env.GEMINI_API_KEY)
+            ? new GeminiModerationProvider({
+                apiKey: env.GEMINI_API_KEY,
+                model: env.GEMINI_MODEL,
+              })
+            : null,
+          localFallbackModeration,
+        );
 
       chatService = new ChatService(
         chatRepo,
@@ -454,6 +498,13 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
         createChatRouter({
           service: chatService,
           authenticateUser,
+          optionalAuthenticateUser,
+          ...(userRepo
+            ? {
+                userExistsCheck: async (userId: string) =>
+                  Boolean(await userRepo?.findById(userId)),
+              }
+            : {}),
         }),
       );
     }
@@ -524,6 +575,7 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
     outboxPublisher,
     eventBus,
     realtimeMetrics,
+    viewerPresence,
   };
 }
 

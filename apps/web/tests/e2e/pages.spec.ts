@@ -13,7 +13,8 @@ test.describe('Core page rendering and UI states', () => {
     await expect(page.getByRole('heading', { name: 'Recent Deliveries' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Batting' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Bowling' })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'AI Commentary' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'AI Commentary', exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Voice Ask' })).toHaveAttribute('href', '/ask');
 
     await expect(page.getByText(/Disconnected|Connecting|Reconnecting/i).first()).toBeVisible();
     await expect(page.getByText('Offline Preview Fixture', { exact: true })).toBeVisible();

@@ -49,6 +49,7 @@ export function PredictionsView() {
   const [stats, setStats] = useState<UserPredictionStats | null>(null);
   const [leaderboard, setLeaderboard] = useState<readonly LeaderboardEntry[]>([]);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
+  const [participantLabel, setParticipantLabel] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
@@ -67,10 +68,12 @@ export function PredictionsView() {
       setLeaderboard(board.entries.slice(0, 3));
       if (mine === null) {
         setIsAuthenticated(false);
+        setParticipantLabel(null);
         setPredictions([]);
         setStats(null);
       } else {
-        setIsAuthenticated(true);
+        setIsAuthenticated(mine.participantType !== 'guest');
+        setParticipantLabel(mine.participantType === 'guest' ? (mine.displayName ?? null) : null);
         setPredictions(mine.predictions);
         setStats(mine.stats);
       }
@@ -122,7 +125,6 @@ export function PredictionsView() {
     !matchEnded &&
     targetOver !== null &&
     !context.targetOverLocked &&
-    isAuthenticated &&
     !existingForTarget &&
     !submitting,
   );
@@ -138,15 +140,21 @@ export function PredictionsView() {
         over: targetOver,
         bucket: selectedBucket,
       });
+      if (result.participantType === 'guest' && result.displayName) {
+        setIsAuthenticated(false);
+        setParticipantLabel(result.displayName);
+      }
       setSubmitMessage(
-        `Submitted ${result.prediction.bucket} runs for Innings ${result.prediction.innings}, Over ${result.prediction.over}.`,
+        `Submitted ${result.prediction.bucket} runs for Innings ${result.prediction.innings}, Over ${result.prediction.over}${result.participantType === 'guest' && result.displayName ? ` as ${result.displayName}` : ''}.`,
       );
       setLiveCountForTarget(result.totalPredictions);
       await loadData();
     } catch (err) {
       if (err instanceof PredictionApiError && err.status === 401) {
         setIsAuthenticated(false);
-        setSubmitError('Please log in to submit a prediction.');
+        setSubmitError(
+          err.message || 'Unable to verify your session. Please retry as a guest or log in.',
+        );
       } else {
         setSubmitError(
           err instanceof Error ? err.message : 'Unable to submit prediction. Please try again.',
@@ -243,16 +251,28 @@ export function PredictionsView() {
               <CardContent className="space-y-5">
                 {isAuthenticated === false ? (
                   <div className="flex flex-col items-start justify-between gap-3 rounded-lg border border-line-strong bg-canvas/55 p-4 sm:flex-row sm:items-center">
-                    <p className="text-sm text-ink-secondary">
-                      Sign in to submit predictions and compete on the live match leaderboard.
-                    </p>
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StatusBadge tone="demo">
+                          {participantLabel ? `Guest: ${participantLabel}` : 'Guest Mode'}
+                        </StatusBadge>
+                        <span className="text-xs font-medium text-ink-primary">
+                          No login required
+                        </span>
+                      </div>
+                      <p className="text-xs text-ink-secondary">
+                        {participantLabel
+                          ? `Playing as ${participantLabel} — your predictions and leaderboard rank stay saved in this browser.`
+                          : 'Pick a bucket below to play right away. Optional: log in anytime to save predictions to an account.'}
+                      </p>
+                    </div>
                     <ButtonLink
                       href="/login"
-                      variant="primary"
+                      variant="secondary"
                       size="sm"
                       leftIcon={<LogIn className="h-4 w-4" aria-hidden="true" />}
                     >
-                      Log In
+                      Log In (Optional)
                     </ButtonLink>
                   </div>
                 ) : null}
@@ -357,11 +377,11 @@ export function PredictionsView() {
               {predictions.length === 0 ? (
                 <div className="p-6">
                   <EmptyState
-                    title={isAuthenticated ? 'No predictions yet' : 'Log in to view your history'}
+                    title="No predictions yet"
                     description={
                       isAuthenticated
                         ? 'Submit a bucket above before the next over starts. Points are awarded automatically when 6 legal balls complete.'
-                        : 'Authenticated fans see their submitted picks, locked status, actual runs, and earned points here.'
+                        : 'No account needed — submit a bucket above before the next over starts to see your history and earn points automatically.'
                     }
                   />
                 </div>

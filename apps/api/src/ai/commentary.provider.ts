@@ -415,6 +415,7 @@ export class FallbackCommentaryProvider implements CommentaryProvider {
     this.maxCooldownMs = options.maxCooldownMs ?? 60 * 60_000;
     this.nowFn = options.nowFn ?? (() => Date.now());
 
+    this.lastActiveName = primaryProvider.name;
     this.primary = {
       provider: primaryProvider,
       health: primaryProvider.isConfigured ? 'ok' : 'unconfigured',
@@ -441,7 +442,9 @@ export class FallbackCommentaryProvider implements CommentaryProvider {
   }
 
   get model(): string {
-    return this.lastActiveName === 'groq' ? this.backup.provider.model : this.primary.provider.model;
+    return this.lastActiveName === this.backup.provider.name
+      ? this.backup.provider.model
+      : this.primary.provider.model;
   }
 
   get isConfigured(): boolean {
@@ -468,8 +471,10 @@ export class FallbackCommentaryProvider implements CommentaryProvider {
 
   getStatusSummary(): CommentaryStatusSummary {
     const now = this.nowFn();
-    const geminiHealth = this.getSlotHealthForDisplay(this.primary, now);
-    const groqHealth = this.getSlotHealthForDisplay(this.backup, now);
+    const geminiSlot = this.primary.provider.name === 'gemini' ? this.primary : this.backup;
+    const groqSlot = this.primary.provider.name === 'groq' ? this.primary : this.backup;
+    const geminiHealth = this.getSlotHealthForDisplay(geminiSlot, now);
+    const groqHealth = this.getSlotHealthForDisplay(groqSlot, now);
 
     const activeCooldowns = [this.primary, this.backup]
       .filter((s) => s.provider.isConfigured && s.cooldownUntilMs > now)
@@ -479,7 +484,8 @@ export class FallbackCommentaryProvider implements CommentaryProvider {
 
     if (!this.isConfigured) {
       return {
-        provider: 'gemini',
+        provider: this.primary.provider.name,
+        primaryProvider: this.primary.provider.name,
         state: 'unconfigured',
         retryAt: null,
         message: 'No AI commentary provider is configured.',
@@ -505,6 +511,7 @@ export class FallbackCommentaryProvider implements CommentaryProvider {
           : true);
       return {
         provider: this.lastActiveName,
+        primaryProvider: this.primary.provider.name,
         state: bothQuota ? 'limit_reached' : 'error',
         retryAt: earliestRetryAt,
         message: bothQuota
@@ -517,6 +524,7 @@ export class FallbackCommentaryProvider implements CommentaryProvider {
     if (this.primary.recoveryInFlight || this.backup.recoveryInFlight) {
       return {
         provider: this.lastActiveName,
+        primaryProvider: this.primary.provider.name,
         state: 'recovering',
         retryAt: null,
         message: 'Testing AI provider recovery...',
@@ -524,22 +532,33 @@ export class FallbackCommentaryProvider implements CommentaryProvider {
       };
     }
 
+    const primaryName = this.primary.provider.name;
+    const backupName = this.backup.provider.name;
+    const backupActiveState: CommentaryProviderState =
+      backupName === 'groq' ? 'groq_backup_active' : 'gemini_backup_active';
+    const primaryActiveState: CommentaryProviderState =
+      primaryName === 'groq' ? 'groq_active' : 'gemini_active';
+
     if (
-      this.overallState === 'groq_backup_active' ||
+      this.overallState === backupActiveState ||
       (primaryBlocked && !backupBlocked && this.backup.provider.isConfigured)
     ) {
+      const primaryLabel = primaryName === 'groq' ? 'Groq' : 'Gemini';
+      const backupLabel = backupName === 'groq' ? 'Groq' : 'Gemini';
       return {
-        provider: 'groq',
-        state: 'groq_backup_active',
+        provider: backupName,
+        primaryProvider: primaryName,
+        state: backupActiveState,
         retryAt: primaryBlocked ? new Date(this.primary.cooldownUntilMs).toISOString() : null,
-        message: 'Gemini temporarily unavailable. Using Groq backup for live commentary.',
+        message: `${primaryLabel} temporarily unavailable. Using ${backupLabel} backup for live commentary.`,
         providers: { gemini: geminiHealth, groq: groqHealth },
       };
     }
 
     return {
-      provider: 'gemini',
-      state: this.overallState === 'idle' ? 'idle' : 'gemini_active',
+      provider: primaryName,
+      primaryProvider: primaryName,
+      state: this.overallState === 'idle' ? 'idle' : primaryActiveState,
       retryAt: null,
       message: null,
       providers: { gemini: geminiHealth, groq: groqHealth },
@@ -569,7 +588,12 @@ export class FallbackCommentaryProvider implements CommentaryProvider {
     slot.recoveryInFlight = false;
     slot.lastErrorKind = null;
     this.lastActiveName = slot.provider.name;
-    this.overallState = isPrimary ? 'gemini_active' : 'groq_backup_active';
+    if (isPrimary) {
+      this.overallState = slot.provider.name === 'groq' ? 'groq_active' : 'gemini_active';
+    } else {
+      this.overallState =
+        slot.provider.name === 'groq' ? 'groq_backup_active' : 'gemini_backup_active';
+    }
   }
 
   private recordFailure(slot: ProviderSlot, error: CommentaryProviderError): void {
@@ -636,7 +660,8 @@ export class FallbackCommentaryProvider implements CommentaryProvider {
           rawError instanceof CommentaryProviderError
             ? rawError
             : new CommentaryProviderError({
-                message: rawError instanceof Error ? rawError.message : 'Commentary provider error.',
+                message:
+                  rawError instanceof Error ? rawError.message : 'Commentary provider error.',
                 kind: 'provider_error',
                 retryable: true,
               });
@@ -683,15 +708,23 @@ export function createCommentaryProvider(
     model: env.GROQ_MODEL,
   });
 
-  // If only Groq is configured (or explicitly forced with no Gemini key), use Groq directly.
-  if (env.AI_COMMENTARY_PROVIDER === 'groq' && !geminiProvider.isConfigured) {
-    return groqProvider;
+  // Strictly respect AI_COMMENTARY_PROVIDER when both providers are configured.
+  if (env.AI_COMMENTARY_PROVIDER === 'groq') {
+    if (groqProvider.isConfigured && geminiProvider.isConfigured) {
+      return new FallbackCommentaryProvider(groqProvider, geminiProvider);
+    }
+    if (groqProvider.isConfigured) {
+      return groqProvider;
+    }
+    return geminiProvider;
   }
 
-  // Primary = Gemini, Automatic Backup = Groq whenever Groq is configured.
-  if (groqProvider.isConfigured) {
+  // Default / AI_COMMENTARY_PROVIDER=gemini: Gemini primary, Groq automatic backup.
+  if (groqProvider.isConfigured && geminiProvider.isConfigured) {
     return new FallbackCommentaryProvider(geminiProvider, groqProvider);
   }
-
+  if (!geminiProvider.isConfigured && groqProvider.isConfigured) {
+    return groqProvider;
+  }
   return geminiProvider;
 }

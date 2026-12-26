@@ -56,6 +56,9 @@ export interface UserPredictionStats {
 
 export interface MyPredictionsResponse {
   readonly matchId: string;
+  readonly participantType?: 'user' | 'guest';
+  readonly participantId?: string | null;
+  readonly displayName?: string | null;
   readonly predictions: readonly PredictionRecordResponse[];
   readonly stats: UserPredictionStats;
 }
@@ -119,7 +122,13 @@ export async function fetchMyPredictions(
 export async function submitPredictionApi(
   matchId: string,
   payload: SubmitPredictionRequest,
-): Promise<{ readonly prediction: PredictionRecordResponse; readonly totalPredictions: number }> {
+): Promise<{
+  readonly prediction: PredictionRecordResponse;
+  readonly totalPredictions: number;
+  readonly participantType?: 'user' | 'guest';
+  readonly participantId?: string | null;
+  readonly displayName?: string | null;
+}> {
   const response = await fetch(
     `${getApiBaseUrl()}/api/matches/${encodeURIComponent(matchId)}/predictions`,
     {
@@ -133,10 +142,33 @@ export async function submitPredictionApi(
   const raw = (await response.json()) as {
     prediction: unknown;
     totalPredictions: number;
+    participantType?: 'user' | 'guest';
+    participantId?: string | null;
+    displayName?: string | null;
   };
   return {
     prediction: predictionRecordResponseSchema.parse(raw.prediction),
     totalPredictions: raw.totalPredictions,
+    ...(raw.participantType ? { participantType: raw.participantType } : {}),
+    ...(raw.participantId !== undefined ? { participantId: raw.participantId } : {}),
+    ...(raw.displayName !== undefined ? { displayName: raw.displayName } : {}),
+  };
+}
+
+export async function claimGuestPredictionsApi(
+  matchId: string,
+): Promise<{ readonly claimedCount: number; readonly skippedConflictCount: number }> {
+  const response = await fetch(
+    `${getApiBaseUrl()}/api/matches/${encodeURIComponent(matchId)}/predictions/claim`,
+    {
+      method: 'POST',
+      credentials: 'include',
+    },
+  );
+  if (!response.ok) throw await toApiError(response);
+  return (await response.json()) as {
+    readonly claimedCount: number;
+    readonly skippedConflictCount: number;
   };
 }
 

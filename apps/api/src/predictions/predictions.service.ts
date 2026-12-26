@@ -7,7 +7,9 @@ import type {
 import { AppError } from '../middleware/error-handler.js';
 import type { RealtimeEventBus } from '../realtime/realtime.bus.js';
 import type { SimulatorRepository } from '../simulator/simulator.repository.js';
+import { deriveGuestDisplayName, deriveGuestLeaderboardId } from './guest-identity.js';
 import type {
+  ClaimGuestPredictionsResult,
   OverPredictionResultSummary,
   OverScoringOutcome,
   PredictionsRepository,
@@ -26,6 +28,38 @@ export interface UserPredictionStats {
   readonly accuracyPercent: number;
 }
 
+function computeStats(predictions: readonly PredictionRecordResponse[]): UserPredictionStats {
+  let totalScored = 0;
+  let pendingCount = 0;
+  let exactCount = 0;
+  let adjacentCount = 0;
+  let missedCount = 0;
+  let totalPoints = 0;
+
+  for (const p of predictions) {
+    if (p.status === 'pending') {
+      pendingCount += 1;
+      continue;
+    }
+    totalScored += 1;
+    totalPoints += p.pointsAwarded ?? 0;
+    if (p.status === 'exact') exactCount += 1;
+    else if (p.status === 'adjacent') adjacentCount += 1;
+    else if (p.status === 'missed') missedCount += 1;
+  }
+
+  return {
+    totalSubmitted: predictions.length,
+    totalScored,
+    pendingCount,
+    exactCount,
+    adjacentCount,
+    missedCount,
+    totalPoints,
+    accuracyPercent: calculateAccuracyPercent(exactCount, totalScored),
+  };
+}
+
 export class PredictionsService {
   constructor(
     private readonly predictionsRepo: PredictionsRepository,
@@ -39,8 +73,23 @@ export class PredictionsService {
     matchIdOrSlug: string,
     input: SubmitPredictionRequest,
   ): Promise<SubmitPredictionResult> {
+    return this.submitParticipantPrediction({ userId }, matchIdOrSlug, input);
+  }
+
+  async submitParticipantPrediction(
+    participant:
+      | { readonly userId: string; readonly guestTokenHash?: undefined }
+      | { readonly userId?: undefined; readonly guestTokenHash: string },
+    matchIdOrSlug: string,
+    input: SubmitPredictionRequest,
+  ): Promise<SubmitPredictionResult> {
     const result = await this.predictionsRepo.submitPredictionAtomic({
-      userId,
+      ...(participant.userId !== undefined
+        ? { userId: participant.userId }
+        : {
+            guestTokenHash: participant.guestTokenHash,
+            guestDisplayName: deriveGuestDisplayName(participant.guestTokenHash),
+          }),
       matchIdOrSlug,
       innings: input.innings,
       over: input.over,
@@ -61,6 +110,35 @@ export class PredictionsService {
     }
 
     return result;
+  }
+
+  async claimGuestPredictions(
+    matchIdOrSlug: string,
+    userId: string,
+    guestTokenHash: string,
+  ): Promise<ClaimGuestPredictionsResult> {
+    const outcome = await this.predictionsRepo.claimGuestPredictionsAtomic({
+      matchIdOrSlug,
+      userId,
+      guestTokenHash,
+    });
+
+    // Re-publish updated leaderboard so claimed rows reflect the authenticated display name.
+    if (outcome.claimedCount > 0 && this.eventBus?.publishEvent) {
+      const entries = await this.predictionsRepo.getLeaderboard(outcome.matchId);
+      void this.eventBus
+        .publishEvent(outcome.matchId, {
+          type: 'leaderboard_update',
+          matchId: outcome.matchId,
+          innings: 1,
+          over: 1,
+          entries,
+          timestamp: new Date().toISOString(),
+        })
+        .catch(() => undefined);
+    }
+
+    return outcome;
   }
 
   async scoreCompletedOver(params: {
@@ -100,6 +178,9 @@ export class PredictionsService {
     userId: string,
   ): Promise<{
     readonly matchId: string;
+    readonly participantType: 'user';
+    readonly participantId: string;
+    readonly displayName: string | null;
     readonly predictions: PredictionRecordResponse[];
     readonly stats: UserPredictionStats;
   }> {
@@ -109,38 +190,50 @@ export class PredictionsService {
     }
     const predictions = await this.predictionsRepo.getUserPredictions(match.id, userId);
 
-    let totalScored = 0;
-    let pendingCount = 0;
-    let exactCount = 0;
-    let adjacentCount = 0;
-    let missedCount = 0;
-    let totalPoints = 0;
-
-    for (const p of predictions) {
-      if (p.status === 'pending') {
-        pendingCount += 1;
-        continue;
-      }
-      totalScored += 1;
-      totalPoints += p.pointsAwarded ?? 0;
-      if (p.status === 'exact') exactCount += 1;
-      else if (p.status === 'adjacent') adjacentCount += 1;
-      else if (p.status === 'missed') missedCount += 1;
-    }
-
     return {
       matchId: match.id,
+      participantType: 'user',
+      participantId: userId,
+      displayName: null,
       predictions,
-      stats: {
-        totalSubmitted: predictions.length,
-        totalScored,
-        pendingCount,
-        exactCount,
-        adjacentCount,
-        missedCount,
-        totalPoints,
-        accuracyPercent: calculateAccuracyPercent(exactCount, totalScored),
-      },
+      stats: computeStats(predictions),
+    };
+  }
+
+  async getGuestPredictionsWithStats(
+    matchIdOrSlug: string,
+    guestTokenHash: string | null,
+  ): Promise<{
+    readonly matchId: string;
+    readonly participantType: 'guest';
+    readonly participantId: string | null;
+    readonly displayName: string | null;
+    readonly predictions: PredictionRecordResponse[];
+    readonly stats: UserPredictionStats;
+  }> {
+    const match = await this.simulatorRepo.findMatchByIdOrSlug(matchIdOrSlug);
+    if (!match) {
+      throw new AppError(404, 'MATCH_NOT_FOUND', `Match '${matchIdOrSlug}' was not found.`);
+    }
+    if (!guestTokenHash) {
+      return {
+        matchId: match.id,
+        participantType: 'guest',
+        participantId: null,
+        displayName: null,
+        predictions: [],
+        stats: computeStats([]),
+      };
+    }
+
+    const predictions = await this.predictionsRepo.getGuestPredictions(match.id, guestTokenHash);
+    return {
+      matchId: match.id,
+      participantType: 'guest',
+      participantId: deriveGuestLeaderboardId(guestTokenHash),
+      displayName: deriveGuestDisplayName(guestTokenHash),
+      predictions,
+      stats: computeStats(predictions),
     };
   }
 

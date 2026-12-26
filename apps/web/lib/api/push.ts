@@ -49,6 +49,20 @@ export async function fetchPushStatusApi(signal?: AbortSignal): Promise<PushStat
   return pushStatusResponseSchema.parse(raw);
 }
 
+export async function fetchGuestPushStatusApi(signal?: AbortSignal): Promise<PushStatusResponse> {
+  const init: RequestInit = {
+    method: 'GET',
+    credentials: 'include',
+    cache: 'no-store',
+  };
+  if (signal) init.signal = signal;
+
+  const response = await fetch(`${getApiBaseUrl()}/api/push/guest/status`, init);
+  if (!response.ok) throw await toPushError(response);
+  const raw: unknown = await response.json();
+  return pushStatusResponseSchema.parse(raw);
+}
+
 export async function subscribePushApi(payload: PushSubscribeRequest): Promise<void> {
   const response = await fetch(`${getApiBaseUrl()}/api/push/subscribe`, {
     method: 'POST',
@@ -59,8 +73,28 @@ export async function subscribePushApi(payload: PushSubscribeRequest): Promise<v
   if (!response.ok) throw await toPushError(response);
 }
 
+export async function subscribeGuestPushApi(payload: PushSubscribeRequest): Promise<void> {
+  const response = await fetch(`${getApiBaseUrl()}/api/push/guest/subscribe`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) throw await toPushError(response);
+}
+
 export async function unsubscribePushApi(endpoint: string): Promise<void> {
   const response = await fetch(`${getApiBaseUrl()}/api/push/subscribe`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ endpoint }),
+  });
+  if (!response.ok) throw await toPushError(response);
+}
+
+export async function unsubscribeGuestPushApi(endpoint: string): Promise<void> {
+  const response = await fetch(`${getApiBaseUrl()}/api/push/guest/subscribe`, {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',

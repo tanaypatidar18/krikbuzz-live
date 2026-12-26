@@ -335,12 +335,17 @@ export const moderationDecisionSchema = z.object({
 // Phase 8 — Gemini AI Commentary, Ask the Match & Innings Summary
 // ---------------------------------------------------------------------------
 
+export const commentarySourceSchema = z.enum(['pending', 'ai_generated', 'fallback', 'failed']);
+
 export const commentaryEventSchema = z.object({
   type: z.literal('commentary'),
   matchId: idSchema,
   seq: z.number().int().positive(),
   commentaryId: idSchema,
   text: z.string().min(1).max(400),
+  source: commentarySourceSchema.optional(),
+  provider: z.enum(['gemini', 'groq']).nullable().optional(),
+  model: z.string().max(120).nullable().optional(),
   createdAt: isoTimestampSchema,
 });
 
@@ -350,6 +355,9 @@ export const commentaryItemSchema = z.object({
   seq: z.number().int().positive(),
   text: z.string().min(1).max(400),
   status: z.enum(['pending', 'ready', 'failed']),
+  source: commentarySourceSchema.optional(),
+  provider: z.enum(['gemini', 'groq']).nullable().optional(),
+  model: z.string().max(120).nullable().optional(),
   createdAt: isoTimestampSchema,
 });
 
@@ -358,7 +366,9 @@ export const commentaryProviderStateSchema = z.enum([
   'generating',
   'live',
   'gemini_active',
+  'groq_active',
   'groq_backup_active',
+  'gemini_backup_active',
   'limit_reached',
   'recovering',
   'quota_paused',
@@ -377,6 +387,7 @@ export const providerHealthStatusSchema = z.enum([
 
 export const commentaryStatusSummarySchema = z.object({
   provider: z.enum(['gemini', 'groq']),
+  primaryProvider: z.enum(['gemini', 'groq']).optional(),
   state: commentaryProviderStateSchema,
   retryAt: isoTimestampSchema.nullable(),
   message: z.string().max(240).nullable(),
@@ -392,6 +403,7 @@ export const commentaryStatusEventSchema = z.object({
   type: z.literal('commentary_status'),
   matchId: idSchema,
   provider: z.enum(['gemini', 'groq']),
+  primaryProvider: z.enum(['gemini', 'groq']).optional(),
   state: commentaryProviderStateSchema,
   retryAt: isoTimestampSchema.nullable(),
   message: z.string().max(240).nullable(),

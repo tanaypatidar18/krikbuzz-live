@@ -267,7 +267,8 @@ describe('Groq & Dual-Provider AI Commentary Architecture (Mocked Unit + Integra
       timeoutMs: 30,
       fetchFn: async (_u, init) =>
         new Promise((_res, rej) => {
-          if (init?.signal?.aborted) return rej(Object.assign(new Error('abort'), { name: 'AbortError' }));
+          if (init?.signal?.aborted)
+            return rej(Object.assign(new Error('abort'), { name: 'AbortError' }));
           const t = setTimeout(() => rej(new Error('late')), 200);
           init?.signal?.addEventListener('abort', () => {
             clearTimeout(t);
@@ -356,22 +357,34 @@ describe('Groq & Dual-Provider AI Commentary Architecture (Mocked Unit + Integra
     });
 
     const geminiProvider = createCommentaryProvider(
-      { AI_COMMENTARY_PROVIDER: 'gemini', GROQ_API_KEY: FAKE_GROQ_KEY, GROQ_MODEL: 'openai/gpt-oss-20b' },
+      {
+        AI_COMMENTARY_PROVIDER: 'gemini',
+        GROQ_API_KEY: FAKE_GROQ_KEY,
+        GROQ_MODEL: 'openai/gpt-oss-20b',
+      },
       geminiClient,
     );
     expect(geminiProvider.name).toBe('gemini');
-    expect(await geminiProvider.generateCommentary({ systemInstruction: 's', userPrompt: 'u' })).toBe(
-      'Gemini line.',
-    );
+    expect(
+      await geminiProvider.generateCommentary({ systemInstruction: 's', userPrompt: 'u' }),
+    ).toBe('Gemini line.');
 
     const groqOnlyProvider = createCommentaryProvider(
-      { AI_COMMENTARY_PROVIDER: 'groq', GROQ_API_KEY: FAKE_GROQ_KEY, GROQ_MODEL: 'openai/gpt-oss-20b' },
+      {
+        AI_COMMENTARY_PROVIDER: 'groq',
+        GROQ_API_KEY: FAKE_GROQ_KEY,
+        GROQ_MODEL: 'openai/gpt-oss-20b',
+      },
       null,
     );
     expect(groqOnlyProvider.name).toBe('groq');
 
     const fallbackProvider = createCommentaryProvider(
-      { AI_COMMENTARY_PROVIDER: 'gemini', GROQ_API_KEY: FAKE_GROQ_KEY, GROQ_MODEL: 'openai/gpt-oss-20b' },
+      {
+        AI_COMMENTARY_PROVIDER: 'gemini',
+        GROQ_API_KEY: FAKE_GROQ_KEY,
+        GROQ_MODEL: 'openai/gpt-oss-20b',
+      },
       geminiClient,
     );
     expect(fallbackProvider.name).toBe('gemini');
@@ -476,7 +489,7 @@ describe('Groq & Dual-Provider AI Commentary Architecture (Mocked Unit + Integra
       .expect(200);
     expect(apiRes.body.commentary).toHaveLength(1);
     expect(apiRes.body.commentary[0].text).toBe('Groq live line: driven crisply for four!');
-    expect(apiRes.body.status).toMatchObject({ provider: 'groq', state: 'groq_backup_active' });
+    expect(apiRes.body.status).toMatchObject({ provider: 'groq', state: 'groq_active' });
     expect(JSON.stringify(apiRes.body)).not.toContain(FAKE_GROQ_KEY);
     expect(wsEvents.some((e) => e.type === 'commentary' && e.seq === 1)).toBe(true);
     ws.close();

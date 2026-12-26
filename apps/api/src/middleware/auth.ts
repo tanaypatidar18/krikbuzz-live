@@ -59,6 +59,42 @@ export function createAuthenticateUser(jwtConfig: JwtConfig, cookieName: string)
   };
 }
 
+/**
+ * Optional authentication middleware for routes supporting both authenticated users
+ * and anonymous guests.
+ * - Valid Bearer or session cookie -> sets `req.user`.
+ * - Missing token -> leaves `req.user` undefined and continues as guest.
+ * - Invalid/expired explicit Bearer token -> rejects with 401 INVALID_TOKEN.
+ * - Invalid/expired session cookie (no Bearer) -> ignores stale cookie and continues as guest.
+ */
+export function createOptionalAuthenticateUser(jwtConfig: JwtConfig, cookieName: string) {
+  return function optionalAuthenticateUser(req: Request, _res: Response, next: NextFunction): void {
+    const authHeader = req.headers.authorization;
+    const hasExplicitBearer = typeof authHeader === 'string' && authHeader.startsWith('Bearer ');
+    const token = extractToken(req, cookieName);
+    if (!token) {
+      next();
+      return;
+    }
+
+    try {
+      const claims = verifyAuthToken(token, jwtConfig);
+      req.user = {
+        id: claims.sub,
+        email: claims.email,
+        role: claims.role,
+      };
+      next();
+    } catch {
+      if (hasExplicitBearer) {
+        next(new AppError(401, 'INVALID_TOKEN', 'Authentication token is invalid or expired.'));
+        return;
+      }
+      next();
+    }
+  };
+}
+
 export function requireRole(...allowedRoles: readonly UserRole[]) {
   return function roleGuard(req: Request, _res: Response, next: NextFunction): void {
     if (!req.user) {

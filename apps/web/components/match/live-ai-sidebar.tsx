@@ -57,20 +57,29 @@ export function LiveAiSidebar({
 
   const handleCommentaryEvent = useCallback((event: CommentaryEvent) => {
     setItems((prev) => {
-      if (prev.some((i) => i.seq === event.seq || i.id === event.commentaryId)) {
+      const nextItem: CommentaryItem = {
+        id: event.commentaryId,
+        ballId: `${event.matchId}-${event.seq}`,
+        seq: event.seq,
+        text: event.text,
+        status: 'ready' as const,
+        ...(event.source !== undefined ? { source: event.source } : {}),
+        ...(event.provider !== undefined ? { provider: event.provider } : {}),
+        ...(event.model !== undefined ? { model: event.model } : {}),
+        createdAt: event.createdAt,
+      };
+      const existingIdx = prev.findIndex((i) => i.seq === event.seq || i.id === event.commentaryId);
+      if (existingIdx >= 0) {
+        const existing = prev[existingIdx];
+        // Allow in-place fallback -> ai_generated upgrade without creating duplicates.
+        if (existing?.source === 'fallback' && nextItem.source === 'ai_generated') {
+          const updated = [...prev];
+          updated[existingIdx] = nextItem;
+          return updated;
+        }
         return prev;
       }
-      return [
-        ...prev,
-        {
-          id: event.commentaryId,
-          ballId: `${event.matchId}-${event.seq}`,
-          seq: event.seq,
-          text: event.text,
-          status: 'ready' as const,
-          createdAt: event.createdAt,
-        },
-      ].sort((a, b) => a.seq - b.seq);
+      return [...prev, nextItem].sort((a, b) => a.seq - b.seq);
     });
     setProviderStatus((prev) =>
       prev ? { ...prev, state: 'live', retryAt: null, message: null } : prev,
@@ -80,6 +89,7 @@ export function LiveAiSidebar({
   const handleCommentaryStatusEvent = useCallback((event: CommentaryStatusEvent) => {
     setProviderStatus({
       provider: event.provider,
+      ...(event.primaryProvider !== undefined ? { primaryProvider: event.primaryProvider } : {}),
       state: event.state,
       retryAt: event.retryAt,
       message: event.message,
@@ -117,7 +127,8 @@ export function LiveAiSidebar({
   }
 
   const formatHealthLabel = (name: string, health: ProviderHealthStatus | undefined): string => {
-    if (health === 'quota_exhausted' || health === 'rate_limited') return `${name}: Quota Exhausted`;
+    if (health === 'quota_exhausted' || health === 'rate_limited')
+      return `${name}: Quota Exhausted`;
     if (health === 'recovering') return `${name}: Recovering`;
     if (health === 'error') return `${name}: Unavailable`;
     if (health === 'unconfigured') return `${name}: Not Configured`;
@@ -138,6 +149,12 @@ export function LiveAiSidebar({
     if (state === 'groq_backup_active') {
       return { tone: 'info' as const, label: 'Groq Backup Active' };
     }
+    if (state === 'groq_active') {
+      return { tone: 'live' as const, label: 'Groq Active' };
+    }
+    if (state === 'gemini_backup_active') {
+      return { tone: 'info' as const, label: 'Gemini Backup Active' };
+    }
     if (state === 'gemini_active' || state === 'live' || items.length > 0) {
       return { tone: 'live' as const, label: 'Gemini Active' };
     }
@@ -149,10 +166,31 @@ export function LiveAiSidebar({
   const isUnavailable =
     providerStatus?.state === 'error' || providerStatus?.state === 'unconfigured';
 
-  const providerLabel =
-    providerStatus?.state === 'groq_backup_active'
-      ? 'Groq backup commentary (Gemini primary on cooldown)'
+  const providerLabel = (() => {
+    if (!providerStatus) {
+      return 'Asynchronous live ball-by-ball commentary (seq-linked)';
+    }
+    if (providerStatus.state === 'unconfigured') {
+      return 'AI commentary provider not configured';
+    }
+    if (providerStatus.state === 'groq_backup_active') {
+      return 'Groq backup commentary (Gemini primary on cooldown)';
+    }
+    if (providerStatus.state === 'gemini_backup_active') {
+      return 'Gemini backup commentary (Groq primary on cooldown)';
+    }
+    // Use configured `primaryProvider` (never conflate with last active `provider`).
+    const primary =
+      providerStatus.primaryProvider ??
+      (providerStatus.state === 'groq_active'
+        ? 'groq'
+        : providerStatus.state === 'gemini_active'
+          ? 'gemini'
+          : providerStatus.provider);
+    return primary === 'groq'
+      ? 'Groq primary · Gemini automatic backup (seq-linked)'
       : 'Gemini primary · Groq automatic backup (seq-linked)';
+  })();
 
   const emptyStateCopy = (() => {
     if (isLimitReached) {
@@ -165,8 +203,7 @@ export function LiveAiSidebar({
     if (providerStatus?.state === 'recovering') {
       return {
         title: 'AI Commentary Recovering',
-        description:
-          'Testing AI provider availability. Live scores continue updating normally.',
+        description: 'Testing AI provider availability. Live scores continue updating normally.',
       };
     }
     if (isUnavailable) {
@@ -246,9 +283,20 @@ export function LiveAiSidebar({
                   className="space-y-1.5 rounded-lg border border-line bg-canvas/55 p-3.5"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="rounded bg-elevated px-2 py-0.5 font-mono text-[11px] font-bold text-accent tabular-nums">
-                      seq #{entry.seq}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="rounded bg-elevated px-2 py-0.5 font-mono text-[11px] font-bold text-accent tabular-nums">
+                        seq #{entry.seq}
+                      </span>
+                      {entry.source === 'fallback' ? (
+                        <span className="rounded border border-extra/35 bg-extra/10 px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary">
+                          Fallback
+                        </span>
+                      ) : entry.source === 'ai_generated' && entry.provider ? (
+                        <span className="rounded border border-line-strong bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-ink-muted capitalize">
+                          {entry.provider}
+                        </span>
+                      ) : null}
+                    </div>
                     <span className="text-[10px] text-ink-muted">
                       {new Date(entry.createdAt).toLocaleTimeString([], {
                         hour: '2-digit',

@@ -134,19 +134,41 @@ export function useMatchRealtimeEvents(
   onCommStatusRef.current = onCommentaryStatus;
   onReconnectRef.current = onReconnect;
 
+  const socketRef = useRef<WebSocket | null>(null);
   const seenKeysRef = useRef<Set<string>>(new Set());
   const attemptRef = useRef(0);
   const hasConnectedOnceRef = useRef(false);
 
+  const closeActive = useCallback(() => {
+    const existing = socketRef.current;
+    socketRef.current = null;
+    if (existing) {
+      existing.onopen = null;
+      existing.onmessage = null;
+      existing.onerror = null;
+      existing.onclose = null;
+      try {
+        if (
+          existing.readyState === WebSocket.OPEN ||
+          existing.readyState === WebSocket.CONNECTING
+        ) {
+          existing.close();
+        }
+      } catch {
+        // Ignore teardown race.
+      }
+    }
+  }, []);
+
   const reconnectNow = useCallback(() => {
+    closeActive();
     attemptRef.current = 0;
     setConnectionState('connecting');
     setNonce((n) => n + 1);
-  }, []);
+  }, [closeActive]);
 
   useEffect(() => {
-    let disposed = false;
-    let socket: WebSocket | null = null;
+    let isActive = true;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
     const recordKey = (key: string): boolean => {
@@ -161,18 +183,22 @@ export function useMatchRealtimeEvents(
     };
 
     const connect = () => {
-      if (disposed) return;
+      if (!isActive) return;
+
+      closeActive();
 
       const wsUrl = `${getWebSocketBaseUrl()}?matchId=${encodeURIComponent(matchId)}&since=0`;
+      let thisSocket: WebSocket;
       try {
-        socket = new WebSocket(wsUrl);
+        thisSocket = new WebSocket(wsUrl);
       } catch {
         setConnectionState('disconnected');
         return;
       }
+      socketRef.current = thisSocket;
 
-      socket.onopen = () => {
-        if (disposed) return;
+      thisSocket.onopen = () => {
+        if (!isActive || socketRef.current !== thisSocket) return;
         const isReconnect = hasConnectedOnceRef.current;
         hasConnectedOnceRef.current = true;
         attemptRef.current = 0;
@@ -180,7 +206,11 @@ export function useMatchRealtimeEvents(
         if (isReconnect && onReconnectRef.current) {
           setConnectionState('recovering');
           void Promise.resolve(onReconnectRef.current()).finally(() => {
-            if (!disposed && socket && socket.readyState === WebSocket.OPEN) {
+            if (
+              isActive &&
+              socketRef.current === thisSocket &&
+              thisSocket.readyState === WebSocket.OPEN
+            ) {
               setConnectionState('connected');
             }
           });
@@ -189,8 +219,36 @@ export function useMatchRealtimeEvents(
         }
       };
 
-      socket.onmessage = (messageEvent) => {
-        if (disposed || typeof messageEvent.data !== 'string') return;
+      thisSocket.onmessage = (messageEvent) => {
+        if (!isActive || socketRef.current !== thisSocket) return;
+        if (typeof messageEvent.data !== 'string') return;
+        if (messageEvent.data === 'ping') {
+          if (thisSocket.readyState === WebSocket.OPEN) {
+            try {
+              thisSocket.send('pong');
+            } catch {
+              // Ignore close race.
+            }
+          }
+          return;
+        }
+        try {
+          const raw = JSON.parse(messageEvent.data) as { type?: unknown };
+          if (raw && typeof raw === 'object' && (raw.type === 'heartbeat' || raw.type === 'ping')) {
+            if (thisSocket.readyState === WebSocket.OPEN) {
+              try {
+                thisSocket.send(
+                  JSON.stringify({ type: 'pong', timestamp: new Date().toISOString() }),
+                );
+              } catch {
+                // Ignore close race.
+              }
+            }
+            return;
+          }
+        } catch {
+          return;
+        }
         const parsed = parseNonBallRealtimeEvent(messageEvent.data);
         if (!parsed) return;
 
@@ -219,40 +277,74 @@ export function useMatchRealtimeEvents(
         }
       };
 
-      socket.onerror = () => {
+      thisSocket.onerror = () => {
         // Reconnect scheduling happens cleanly in `onclose`.
       };
 
-      socket.onclose = () => {
-        if (disposed) return;
-        const attempt = attemptRef.current;
-        if (attempt >= MAX_RECONNECT_ATTEMPTS) {
+      thisSocket.onclose = () => {
+        if (!isActive || socketRef.current !== thisSocket) return;
+        socketRef.current = null;
+        const browserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        if (browserOffline) {
           setConnectionState('disconnected');
           return;
         }
+        const attempt = attemptRef.current;
         attemptRef.current = attempt + 1;
-        setConnectionState('reconnecting');
-        const delayMs = calculateReconnectDelayMs(attempt);
+        setConnectionState(attempt >= MAX_RECONNECT_ATTEMPTS ? 'disconnected' : 'reconnecting');
+        // Keep bounded background retries capped at 10s while online so transient outages
+        // always recover automatically without requiring a manual page refresh.
+        const delayMs = calculateReconnectDelayMs(Math.min(attempt, MAX_RECONNECT_ATTEMPTS));
         reconnectTimer = setTimeout(() => {
           connect();
         }, delayMs);
       };
     };
 
+    const handleOffline = () => {
+      if (!isActive) return;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      closeActive();
+      setConnectionState('disconnected');
+    };
+
+    const triggerReconnect = () => {
+      if (!isActive) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (socketRef.current?.readyState === WebSocket.OPEN) return;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      attemptRef.current = 0;
+      setConnectionState('connecting');
+      connect();
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerReconnect();
+      }
+    };
+
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', triggerReconnect);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     connect();
 
     return () => {
-      disposed = true;
+      isActive = false;
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', triggerReconnect);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (socket) {
-        socket.onopen = null;
-        socket.onmessage = null;
-        socket.onerror = null;
-        socket.onclose = null;
-        socket.close();
-      }
+      closeActive();
     };
-  }, [matchId, nonce]);
+  }, [matchId, nonce, closeActive]);
 
   return { connectionState, reconnectNow };
 }

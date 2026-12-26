@@ -5,7 +5,12 @@ import { LogIn, RefreshCw, Send, ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { ChatMessageEvent, ChatMessageItem } from '@krikbuzz/shared';
 import { useMatchRealtimeEvents } from '@/hooks/use-match-realtime-events';
 import { fetchCurrentUser } from '@/lib/api/auth';
-import { ChatApiError, fetchChatHistoryApi, sendChatMessageApi } from '@/lib/api/chat';
+import {
+  ChatApiError,
+  fetchChatHistoryApi,
+  fetchChatParticipantApi,
+  sendChatMessageApi,
+} from '@/lib/api/chat';
 import { cn } from '@/lib/cn';
 import { ConnectionStatusBadge } from '@/components/match/connection-indicator';
 import {
@@ -55,6 +60,7 @@ export function FanZoneView() {
   const [hasMore, setHasMore] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [guestLabel, setGuestLabel] = useState<string | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
@@ -67,15 +73,27 @@ export function FanZoneView() {
 
   const loadHistory = useCallback(async (signal?: AbortSignal) => {
     try {
-      const [history, me] = await Promise.all([
+      const [history, me, participant] = await Promise.all([
         fetchChatHistoryApi(MATCH_ID, { limit: 50, ...(signal ? { signal } : {}) }),
         fetchCurrentUser().catch(() => null),
+        fetchChatParticipantApi(MATCH_ID, signal).catch(() => ({
+          participantType: 'guest' as const,
+          participantId: null,
+          displayName: null,
+        })),
       ]);
       setMessages((prev) => mergeUniqueMessages(prev, history.messages));
       setNextCursor(history.nextCursor);
       setHasMore(history.hasMore);
-      setCurrentUserId(me?.id ?? null);
-      setIsAuthenticated(me !== null);
+      if (me) {
+        setCurrentUserId(me.id);
+        setIsAuthenticated(true);
+        setGuestLabel(null);
+      } else {
+        setCurrentUserId(participant.participantId);
+        setIsAuthenticated(false);
+        setGuestLabel(participant.displayName);
+      }
       setApiError(null);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -144,10 +162,6 @@ export function FanZoneView() {
       });
       return;
     }
-    if (!isAuthenticated) {
-      setFeedback({ tone: 'warning', text: 'Please log in to post in the live match chat.' });
-      return;
-    }
 
     setSending(true);
     setFeedback(null);
@@ -156,8 +170,21 @@ export function FanZoneView() {
       // No optimistic display: wait for moderation approval + DB persistence.
       const result = await sendChatMessageApi(MATCH_ID, trimmed);
       setMessages((prev) => mergeUniqueMessages(prev, [result.message]));
+      if (result.participantType === 'guest') {
+        setIsAuthenticated(false);
+        if (result.participantId) setCurrentUserId(result.participantId);
+        if (result.displayName) setGuestLabel(result.displayName);
+      }
+      const isFallback = result.moderation?.source === 'local_fallback';
+      const asGuest =
+        result.participantType === 'guest' && result.displayName ? ` as ${result.displayName}` : '';
       setDraft('');
-      setFeedback({ tone: 'success', text: 'Message approved and posted.' });
+      setFeedback({
+        tone: 'success',
+        text: isFallback
+          ? `Message posted${asGuest} (automatic fallback moderation active).`
+          : `Message approved and posted${asGuest}.`,
+      });
     } catch (err) {
       if (err instanceof ChatApiError) {
         if (err.status === 401) {
@@ -251,7 +278,7 @@ export function FanZoneView() {
             ) : messages.length === 0 ? (
               <EmptyState
                 title="No chat messages yet"
-                description="Sign in and share the first take on this match. Every message is checked by AI moderation."
+                description="No login required — share the first take on this match. Every message is checked by AI moderation."
               />
             ) : (
               <>
@@ -318,16 +345,26 @@ export function FanZoneView() {
           >
             {isAuthenticated === false ? (
               <div className="flex flex-col items-start justify-between gap-3 rounded-lg border border-line-strong bg-canvas/60 p-3.5 sm:flex-row sm:items-center">
-                <p className="text-xs text-ink-secondary">
-                  Log in to post messages in the live match chat.
-                </p>
+                <div className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusBadge tone="demo">
+                      {guestLabel ? `Guest: ${guestLabel}` : 'Guest Mode'}
+                    </StatusBadge>
+                    <span className="text-xs font-medium text-ink-primary">No login required</span>
+                  </div>
+                  <p className="text-xs text-ink-secondary">
+                    {guestLabel
+                      ? `Chatting as ${guestLabel} — your identity stays saved in this browser.`
+                      : 'Send a message right away. Optional: log in to chat under your account name.'}
+                  </p>
+                </div>
                 <ButtonLink
                   href="/login"
-                  variant="primary"
+                  variant="secondary"
                   size="sm"
                   leftIcon={<LogIn className="h-3.5 w-3.5" aria-hidden="true" />}
                 >
-                  Log In
+                  Log In (Optional)
                 </ButtonLink>
               </div>
             ) : null}
@@ -339,7 +376,7 @@ export function FanZoneView() {
               <Input
                 id="fan-chat-input"
                 value={draft}
-                disabled={sending || isAuthenticated === false}
+                disabled={sending}
                 onChange={(event) => {
                   setDraft(event.target.value);
                   if (feedback) setFeedback(null);
@@ -351,7 +388,7 @@ export function FanZoneView() {
                 type="submit"
                 variant="primary"
                 size="md"
-                disabled={sending || isAuthenticated !== true || draft.trim().length === 0}
+                disabled={sending || draft.trim().length === 0}
                 leftIcon={<Send className="h-4 w-4" aria-hidden="true" />}
               >
                 {sending ? 'Checking...' : 'Send'}

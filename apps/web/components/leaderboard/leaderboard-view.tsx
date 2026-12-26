@@ -5,7 +5,7 @@ import { RefreshCw, Trophy } from 'lucide-react';
 import type { LeaderboardEntry } from '@krikbuzz/shared';
 import { useMatchRealtimeEvents } from '@/hooks/use-match-realtime-events';
 import { fetchCurrentUser } from '@/lib/api/auth';
-import { fetchLeaderboardApi } from '@/lib/api/predictions';
+import { fetchLeaderboardApi, fetchMyPredictions } from '@/lib/api/predictions';
 import { cn } from '@/lib/cn';
 import { ConnectionStatusBadge } from '@/components/match/connection-indicator';
 import {
@@ -37,12 +37,13 @@ export function LeaderboardView() {
   const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     try {
-      const [board, me] = await Promise.all([
+      const [board, me, mine] = await Promise.all([
         fetchLeaderboardApi(MATCH_ID, signal),
         fetchCurrentUser().catch(() => null),
+        fetchMyPredictions(MATCH_ID, signal).catch(() => null),
       ]);
       setEntries(board.entries);
-      setCurrentUserId(me?.id ?? null);
+      setCurrentUserId(me?.id ?? mine?.participantId ?? null);
       setError(null);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;

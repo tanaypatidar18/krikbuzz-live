@@ -85,6 +85,13 @@ enum CommentaryStatus {
   failed
 }
 
+enum CommentarySource {
+  pending
+  ai_generated
+  fallback
+  failed
+}
+
 enum MatchMode {
   real
   demo
@@ -223,40 +230,47 @@ model Ball {
 }
 
 model Prediction {
-  id            String           @id @default(uuid()) @db.Uuid
-  userId        String           @map("user_id") @db.Uuid
-  matchId       String           @map("match_id") @db.Uuid
-  innings       Int
-  over          Int
-  bucket        PredictionBucket
-  status        PredictionStatus @default(pending)
-  actualRuns    Int?             @map("actual_runs")
-  pointsAwarded Int?             @map("points_awarded")
-  createdAt     DateTime         @default(now()) @map("created_at")
-  scoredAt      DateTime?        @map("scored_at")
+  id               String           @id @default(uuid()) @db.Uuid
+  userId           String?          @map("user_id") @db.Uuid
+  guestTokenHash   String?          @map("guest_token_hash") @db.Text
+  guestDisplayName String?          @map("guest_display_name") @db.VarChar(32)
+  matchId          String           @map("match_id") @db.Uuid
+  innings          Int
+  over             Int
+  bucket           PredictionBucket
+  status           PredictionStatus @default(pending)
+  actualRuns       Int?             @map("actual_runs")
+  pointsAwarded    Int?             @map("points_awarded")
+  createdAt        DateTime         @default(now()) @map("created_at")
+  scoredAt         DateTime?        @map("scored_at")
 
-  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user  User? @relation(fields: [userId], references: [id], onDelete: Cascade)
   match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
 
   @@unique([userId, matchId, innings, over])
+  @@unique([guestTokenHash, matchId, innings, over])
   @@index([matchId, innings, over])
   @@index([matchId, status, innings, over])
   @@index([userId, createdAt])
+  @@index([guestTokenHash, createdAt])
   @@map("predictions")
 }
 
 model ChatMessage {
-  id        String   @id @default(uuid()) @db.Uuid
-  userId    String   @map("user_id") @db.Uuid
-  matchId   String   @map("match_id") @db.Uuid
-  text      String   @db.VarChar(500)
-  createdAt DateTime @default(now()) @map("created_at")
+  id               String   @id @default(uuid()) @db.Uuid
+  userId           String?  @map("user_id") @db.Uuid
+  guestTokenHash   String?  @map("guest_token_hash") @db.Text
+  guestDisplayName String?  @map("guest_display_name") @db.VarChar(32)
+  matchId          String   @map("match_id") @db.Uuid
+  text             String   @db.VarChar(500)
+  createdAt        DateTime @default(now()) @map("created_at")
 
-  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user  User? @relation(fields: [userId], references: [id], onDelete: Cascade)
   match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
 
   @@index([matchId, createdAt])
   @@index([userId, createdAt])
+  @@index([guestTokenHash, createdAt])
   @@map("chat_messages")
 }
 
@@ -266,14 +280,20 @@ model Commentary {
   seq           Int
   text          String           @db.Text
   status        CommentaryStatus @default(pending)
+  source        CommentarySource @default(pending)
+  provider      String?          @db.VarChar(32)
+  model         String?          @db.VarChar(120)
   attempts      Int              @default(0)
   lastError     String?          @map("last_error") @db.Text
   nextAttemptAt DateTime         @default(now()) @map("next_attempt_at")
+  lockedUntil   DateTime?        @map("locked_until")
+  workerId      String?          @map("worker_id") @db.VarChar(128)
   createdAt     DateTime         @default(now()) @map("created_at")
 
   ball Ball @relation(fields: [ballId], references: [id], onDelete: Cascade)
 
   @@index([status, nextAttemptAt, seq])
+  @@index([status, source, lockedUntil, nextAttemptAt, seq])
   @@map("commentaries")
 }
 
@@ -297,19 +317,21 @@ model InningsSummary {
 
 // Web Push subscriptions for opted-in wicket notifications (multiple devices per user).
 model PushSubscription {
-  id        String   @id @default(uuid()) @db.Uuid
-  userId    String   @map("user_id") @db.Uuid
-  matchId   String?  @map("match_id") @db.Uuid
-  endpoint  String   @unique @db.Text
-  p256dh    String   @db.Text
-  auth      String   @db.Text
-  enabled   Boolean  @default(true)
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  id             String   @id @default(uuid()) @db.Uuid
+  userId         String?  @map("user_id") @db.Uuid
+  guestTokenHash String?  @map("guest_token_hash") @db.Text
+  matchId        String?  @map("match_id") @db.Uuid
+  endpoint       String   @unique @db.Text
+  p256dh         String   @db.Text
+  auth           String   @db.Text
+  enabled        Boolean  @default(true)
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, enabled])
+  @@index([guestTokenHash, enabled])
   @@index([matchId, enabled])
   @@map("push_subscriptions")
 }

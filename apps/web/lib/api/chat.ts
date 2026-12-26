@@ -77,10 +77,46 @@ export async function fetchChatHistoryApi(
   return chatHistoryResponseSchema.parse(raw);
 }
 
+export interface ChatParticipantInfo {
+  readonly participantType: 'user' | 'guest';
+  readonly participantId: string | null;
+  readonly displayName: string | null;
+}
+
+export async function fetchChatParticipantApi(
+  matchId: string,
+  signal?: AbortSignal,
+): Promise<ChatParticipantInfo> {
+  const init: RequestInit = {
+    method: 'GET',
+    cache: 'no-store',
+    credentials: 'include',
+  };
+  if (signal) init.signal = signal;
+
+  const response = await fetch(
+    `${getApiBaseUrl()}/api/matches/${encodeURIComponent(matchId)}/chat/me`,
+    init,
+  );
+  if (!response.ok) {
+    return { participantType: 'guest', participantId: null, displayName: null };
+  }
+  return (await response.json()) as ChatParticipantInfo;
+}
+
 export async function sendChatMessageApi(
   matchId: string,
   text: string,
-): Promise<{ readonly message: ChatMessageItem }> {
+): Promise<{
+  readonly message: ChatMessageItem;
+  readonly moderation?: {
+    readonly category: string;
+    readonly source?: 'gemini' | 'local_fallback' | 'other';
+  };
+  readonly participantType?: 'user' | 'guest';
+  readonly participantId?: string | null;
+  readonly displayName?: string | null;
+}> {
   const response = await fetch(
     `${getApiBaseUrl()}/api/matches/${encodeURIComponent(matchId)}/chat`,
     {
@@ -91,8 +127,18 @@ export async function sendChatMessageApi(
     },
   );
   if (!response.ok) throw await toChatError(response);
-  const raw = (await response.json()) as { message: unknown };
+  const raw = (await response.json()) as {
+    message: unknown;
+    moderation?: { category: string; source?: 'gemini' | 'local_fallback' | 'other' };
+    participantType?: 'user' | 'guest';
+    participantId?: string | null;
+    displayName?: string | null;
+  };
   return {
     message: chatMessageItemSchema.parse(raw.message),
+    ...(raw.moderation ? { moderation: raw.moderation } : {}),
+    ...(raw.participantType ? { participantType: raw.participantType } : {}),
+    ...(raw.participantId !== undefined ? { participantId: raw.participantId } : {}),
+    ...(raw.displayName !== undefined ? { displayName: raw.displayName } : {}),
   };
 }

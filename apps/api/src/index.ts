@@ -24,6 +24,7 @@ function bootstrap(): void {
     outboxPublisher,
     eventBus,
     realtimeMetrics,
+    viewerPresence,
   } = createAppBundle(env);
 
   // Explicit http.Server hosts both Express REST routes and the `/ws` WebSocket hub
@@ -35,6 +36,10 @@ function bootstrap(): void {
         simulatorRepository,
         bus: eventBus,
         metrics: realtimeMetrics,
+        viewerPresence,
+        onViewerConnected: (matchId) => {
+          commentaryWorker?.onViewerConnected(matchId);
+        },
         allowedOrigins: getAllowedOrigins(env),
       })
     : null;

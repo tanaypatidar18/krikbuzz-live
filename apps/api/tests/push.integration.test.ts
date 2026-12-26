@@ -12,6 +12,7 @@ import type {
 import type {
   PushSubscriptionRepository,
   StoredPushSubscription,
+  UpsertGuestPushSubscriptionInput,
   UpsertPushSubscriptionInput,
 } from '../src/push/push.repository.js';
 import { PushNotificationService, type PushSender } from '../src/push/push.service.js';
@@ -28,7 +29,50 @@ class InMemoryPushSubscriptionRepository implements PushSubscriptionRepository {
 
   async upsertForUser(input: UpsertPushSubscriptionInput): Promise<StoredPushSubscription> {
     const existing = this.rows.find((r) => r.endpoint === input.endpoint);
-    if (existing && existing.userId !== input.userId) {
+    if (existing) {
+      const isMatchingGuestClaim =
+        existing.userId === null &&
+        Boolean(input.guestTokenHash) &&
+        existing.guestTokenHash === input.guestTokenHash;
+      if (existing.userId !== input.userId && !isMatchingGuestClaim) {
+        throw new Error('SUBSCRIPTION_OWNERSHIP_CONFLICT');
+      }
+      const updated: StoredPushSubscription = {
+        ...existing,
+        userId: input.userId,
+        guestTokenHash: null,
+        matchId: input.matchId,
+        p256dh: input.p256dh,
+        auth: input.auth,
+        enabled: input.enabled,
+        updatedAt: new Date(),
+      };
+      const idx = this.rows.findIndex((r) => r.id === existing.id);
+      this.rows[idx] = updated;
+      return updated;
+    }
+    const created: StoredPushSubscription = {
+      id: randomUUID(),
+      userId: input.userId,
+      guestTokenHash: null,
+      matchId: input.matchId,
+      endpoint: input.endpoint,
+      p256dh: input.p256dh,
+      auth: input.auth,
+      enabled: input.enabled,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    this.rows.push(created);
+    return created;
+  }
+
+  async upsertForGuest(input: UpsertGuestPushSubscriptionInput): Promise<StoredPushSubscription> {
+    const existing = this.rows.find((r) => r.endpoint === input.endpoint);
+    if (
+      existing &&
+      (existing.userId !== null || existing.guestTokenHash !== input.guestTokenHash)
+    ) {
       throw new Error('SUBSCRIPTION_OWNERSHIP_CONFLICT');
     }
     if (existing) {
@@ -46,7 +90,8 @@ class InMemoryPushSubscriptionRepository implements PushSubscriptionRepository {
     }
     const created: StoredPushSubscription = {
       id: randomUUID(),
-      userId: input.userId,
+      userId: null,
+      guestTokenHash: input.guestTokenHash,
       matchId: input.matchId,
       endpoint: input.endpoint,
       p256dh: input.p256dh,
@@ -70,6 +115,18 @@ class InMemoryPushSubscriptionRepository implements PushSubscriptionRepository {
     return 'deleted';
   }
 
+  async deleteOwnedByGuest(
+    guestTokenHash: string,
+    endpoint: string,
+  ): Promise<'deleted' | 'forbidden' | 'not_found'> {
+    const idx = this.rows.findIndex((r) => r.endpoint === endpoint);
+    if (idx === -1) return 'not_found';
+    const row = this.rows[idx];
+    if (!row || row.userId !== null || row.guestTokenHash !== guestTokenHash) return 'forbidden';
+    this.rows.splice(idx, 1);
+    return 'deleted';
+  }
+
   async deleteByEndpoint(endpoint: string): Promise<void> {
     const idx = this.rows.findIndex((r) => r.endpoint === endpoint);
     if (idx !== -1) this.rows.splice(idx, 1);
@@ -77,6 +134,10 @@ class InMemoryPushSubscriptionRepository implements PushSubscriptionRepository {
 
   async listByUser(userId: string): Promise<StoredPushSubscription[]> {
     return this.rows.filter((r) => r.userId === userId);
+  }
+
+  async listByGuest(guestTokenHash: string): Promise<StoredPushSubscription[]> {
+    return this.rows.filter((r) => r.guestTokenHash === guestTokenHash);
   }
 
   async listActiveForMatch(matchId: string): Promise<StoredPushSubscription[]> {
@@ -887,5 +948,133 @@ describe('Phase 9 — Durable Wicket Push Notifications API & Multi-Instance Ded
     if (!sim) throw new Error('Expected simulatorService to be initialized');
     const res = await sim.stepMatch(demoMatch.id, { count: 6, seed: 'non-blocking-push' });
     expect(res.deliveries.length).toBe(6);
+  });
+
+  it('rejects stale deleted-user JWT sessions with 401 SESSION_INVALID instead of 500 FK error', async () => {
+    const userRepo = new InMemoryUserRepository();
+    const simRepo = new InMemorySimulatorRepository();
+    const simLock = new InMemorySimulatorLock();
+    const outboxRepo = new InMemoryOutboxRepository();
+    const pushRepo = new InMemoryPushSubscriptionRepository();
+    const pushJobRepo = new InMemoryPushJobRepository();
+
+    const bundle = createAppBundle(TEST_ENV, {
+      userRepository: userRepo,
+      simulatorRepository: simRepo,
+      simulatorLock: simLock,
+      outboxRepository: outboxRepo,
+      pushRepository: pushRepo,
+      pushJobRepository: pushJobRepo,
+      pushSender: { sendNotification: vi.fn(async () => undefined) },
+    });
+
+    const signup = await request(bundle.app)
+      .post('/api/auth/signup')
+      .send({
+        name: 'Deleted Fan',
+        email: 'deleted-fan@example.com',
+        password: 'StrongPassword123!',
+      })
+      .expect(201);
+
+    // Simulate a DB reset where the signed JWT cookie still exists, but the user row is gone.
+    vi.spyOn(userRepo, 'findById').mockResolvedValue(null);
+
+    const statusRes = await request(bundle.app)
+      .get('/api/push/status?matchId=demo')
+      .set('Authorization', `Bearer ${signup.body.token as string}`)
+      .expect(401);
+    expect(statusRes.body.error.code).toBe('SESSION_INVALID');
+
+    const subRes = await request(bundle.app)
+      .post('/api/push/subscribe')
+      .set('Authorization', `Bearer ${signup.body.token as string}`)
+      .send({
+        matchId: 'demo',
+        endpoint: 'https://fcm.googleapis.com/fcm/send/stale-session-test',
+        keys: {
+          p256dh: 'BOr4c7k6aExamplePublicKeyValue1234567890abcdef',
+          auth: 'authSecret123456',
+        },
+      })
+      .expect(401);
+    expect(subRes.body.error.code).toBe('SESSION_INVALID');
+    expect(subRes.body.error.message).toMatch(/log in again/i);
+  });
+
+  it('allows guest wicket push subscriptions with HttpOnly cookie isolation, dedup, delivery, and seamless login claim', async () => {
+    const userRepo = new InMemoryUserRepository();
+    const simRepo = new InMemorySimulatorRepository();
+    const simLock = new InMemorySimulatorLock();
+    const outboxRepo = new InMemoryOutboxRepository();
+    const pushRepo = new InMemoryPushSubscriptionRepository();
+    const pushJobRepo = new InMemoryPushJobRepository();
+    const sendNotification = vi.fn(async () => undefined);
+
+    const bundle = createAppBundle(TEST_ENV, {
+      userRepository: userRepo,
+      simulatorRepository: simRepo,
+      simulatorLock: simLock,
+      outboxRepository: outboxRepo,
+      pushRepository: pushRepo,
+      pushJobRepository: pushJobRepo,
+      pushSender: { sendNotification },
+    });
+
+    const demo = await simRepo.createMatch({ slug: 'demo', oversPerInnings: 2, maxWickets: 10 });
+    const endpoint = 'https://fcm.googleapis.com/fcm/send/guest-device-endpoint-1';
+    const payload = {
+      matchId: 'demo',
+      endpoint,
+      keys: { p256dh: 'BOr4c7k6aExamplePublicKeyValue1234567890abcdef', auth: 'authSecret123456' },
+    };
+
+    // 1. Guest checks status -> configured:true, subscribedCount:0
+    const initialStatus = await request(bundle.app).get('/api/push/guest/status').expect(200);
+    expect(initialStatus.body).toMatchObject({ configured: true, subscribedCount: 0 });
+
+    // 2. Guest subscribes -> 201 + HttpOnly guest cookie
+    const guestAgent = request.agent(bundle.app);
+    const sub1 = await guestAgent.post('/api/push/guest/subscribe').send(payload).expect(201);
+    expect(sub1.body.subscription.enabled).toBe(true);
+    const setCookieHeader = String(sub1.headers['set-cookie'] ?? '');
+    expect(setCookieHeader).toContain('krikbuzz_push_guest=');
+    expect(setCookieHeader).toContain('HttpOnly');
+
+    // 3. Duplicate guest subscribe updates in place (count remains 1)
+    await guestAgent.post('/api/push/guest/subscribe').send(payload).expect(201);
+    expect(pushRepo.rows).toHaveLength(1);
+    const afterSubStatus = await guestAgent.get('/api/push/guest/status').expect(200);
+    expect(afterSubStatus.body.subscribedCount).toBe(1);
+
+    // 4. Another guest WITHOUT matching cookie cannot hijack or delete (403)
+    const otherGuest = request.agent(bundle.app);
+    await otherGuest.post('/api/push/guest/subscribe').send(payload).expect(403);
+    await otherGuest.delete('/api/push/guest/subscribe').send({ endpoint }).expect(403);
+
+    // 5. Controlled demo wicket delivers to guest subscription (exactly once)
+    const wicketBall = makeBall({
+      matchId: demo.id,
+      seq: 11,
+      isWicket: true,
+      wicketType: 'bowled',
+    });
+    const dispatchRes = await bundle.pushService?.dispatchForDelivery(wicketBall, 'demo');
+    expect(dispatchRes).toMatchObject({ claimed: 1, sent: 1 });
+    expect(sendNotification).toHaveBeenCalledTimes(1);
+
+    // 6. Guest later logs in and claims the existing subscription (zero duplicates!)
+    const signup = await guestAgent
+      .post('/api/auth/signup')
+      .send({ name: 'Claiming Fan', email: 'claim@example.com', password: 'StrongPassword123!' })
+      .expect(201);
+    await guestAgent
+      .post('/api/push/subscribe')
+      .set('Authorization', `Bearer ${signup.body.token as string}`)
+      .send(payload)
+      .expect(201);
+    expect(pushRepo.rows).toHaveLength(1);
+    expect(pushRepo.rows[0]?.userId).toBe(signup.body.user.id);
+    expect(pushRepo.rows[0]?.guestTokenHash).toBeNull();
   });
 });

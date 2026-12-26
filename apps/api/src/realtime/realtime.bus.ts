@@ -285,6 +285,10 @@ export class RedisEventBus implements RealtimeEventBus {
     return this._status;
   }
 
+  getCommandClient(): Redis | null {
+    return this.publisher.status === 'ready' ? this.publisher : null;
+  }
+
   get publisherStatus(): RedisConnectionStatus {
     return this._publisherStatus;
   }

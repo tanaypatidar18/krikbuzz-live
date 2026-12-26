@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { LogOut, Menu, Radio, User, X } from 'lucide-react';
+import { LogOut, Menu, User, X } from 'lucide-react';
 import type { UserProfileResponse } from '@krikbuzz/shared';
 import { fetchCurrentUser, logoutWithApi } from '@/lib/api/auth';
 import { cn } from '@/lib/cn';
@@ -99,15 +99,6 @@ export function SiteHeader() {
         </div>
 
         <div className="hidden items-center gap-2.5 lg:flex">
-          <Link href="/" className="rounded-md" aria-label="Open live cricket scores">
-            <StatusBadge tone="neutral" className="py-1">
-              <span className="inline-flex items-center gap-1.5">
-                <Radio className="h-3 w-3 text-accent" aria-hidden="true" />
-                Live Scores
-              </span>
-            </StatusBadge>
-          </Link>
-          <span className="h-5 w-px bg-line" aria-hidden="true" />
           {currentUser ? (
             <div className="flex items-center gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink-primary">

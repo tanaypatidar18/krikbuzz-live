@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo } from 'react';
-import { MapPin, RefreshCw, Target } from 'lucide-react';
+import { MapPin, Mic, RefreshCw, Target } from 'lucide-react';
 import type { BallEvent } from '@krikbuzz/shared';
 import { DEMO_MATCH_DATA } from '@/data/mock/match';
 import type {
@@ -188,6 +188,7 @@ export function MatchCentreView() {
     hasLiveData,
     isOfflineCached,
     lastSyncedAt,
+    connectedCount,
     retry,
   } = useMatchStream('demo');
 
@@ -255,7 +256,7 @@ export function MatchCentreView() {
           <div className="flex flex-wrap items-center gap-2">
             <ConnectionStatusBadge state={connectionState} />
             <InstallAppButton />
-            <WicketAlertsToggle matchId="demo" />
+            <WicketAlertsToggle matchId="demo" refreshKey={connectedCount} />
             {connectionState === 'disconnected' ? (
               <Button
                 type="button"
@@ -276,6 +277,14 @@ export function MatchCentreView() {
               leftIcon={<Target className="h-3.5 w-3.5" aria-hidden="true" />}
             >
               Predict Next Over
+            </ButtonLink>
+            <ButtonLink
+              href="/ask"
+              variant="secondary"
+              size="sm"
+              leftIcon={<Mic className="h-3.5 w-3.5" aria-hidden="true" />}
+            >
+              Voice Ask
             </ButtonLink>
             <ButtonLink href="/ask" variant="primary" size="sm">
               Ask the Match

@@ -8,6 +8,7 @@ import type {
   PredictionStatus,
 } from '@krikbuzz/shared';
 import { AppError } from '../middleware/error-handler.js';
+import { deriveGuestDisplayName, deriveGuestLeaderboardId } from './guest-identity.js';
 import {
   computeOverSummary,
   fromPrismaBucket,
@@ -18,8 +19,18 @@ import {
   type RawLeaderboardAggregate,
 } from './predictions.scoring.js';
 
+export type PredictionParticipant =
+  | { readonly userId: string; readonly guestTokenHash?: undefined }
+  | {
+      readonly userId?: undefined;
+      readonly guestTokenHash: string;
+      readonly guestDisplayName?: string;
+    };
+
 export interface SubmitPredictionInput {
-  readonly userId: string;
+  readonly userId?: string | undefined;
+  readonly guestTokenHash?: string | undefined;
+  readonly guestDisplayName?: string | undefined;
   readonly matchIdOrSlug: string;
   readonly innings: number;
   readonly over: number;
@@ -30,6 +41,12 @@ export interface SubmitPredictionResult {
   readonly matchId: string;
   readonly prediction: PredictionRecordResponse;
   readonly totalPredictions: number;
+}
+
+export interface ClaimGuestPredictionsResult {
+  readonly matchId: string;
+  readonly claimedCount: number;
+  readonly skippedConflictCount: number;
 }
 
 export interface OverScoringOutcome {
@@ -62,6 +79,12 @@ export interface PredictionsRepository {
     readonly over: number;
   }): Promise<OverScoringOutcome | null>;
   getUserPredictions(matchId: string, userId: string): Promise<PredictionRecordResponse[]>;
+  getGuestPredictions(matchId: string, guestTokenHash: string): Promise<PredictionRecordResponse[]>;
+  claimGuestPredictionsAtomic(params: {
+    readonly matchIdOrSlug: string;
+    readonly userId: string;
+    readonly guestTokenHash: string;
+  }): Promise<ClaimGuestPredictionsResult>;
   getMatchPredictionResults(matchId: string): Promise<OverPredictionResultSummary[]>;
   getLeaderboard(matchId: string): Promise<LeaderboardEntry[]>;
   findPendingOversForMatch(
@@ -98,8 +121,9 @@ function mapPredictionRow(row: {
 }
 
 /**
- * Computes leaderboard strictly from persisted scored predictions.
- * Never selects user email, passwordHash, or private account fields.
+ * Computes leaderboard strictly from persisted scored predictions for BOTH
+ * authenticated users and anonymous guests.
+ * Never selects user email, passwordHash, raw guest tokens, or stored token hashes.
  */
 async function buildLeaderboardWithClient(
   db: Prisma.TransactionClient | PrismaClient,
@@ -112,6 +136,8 @@ async function buildLeaderboardWithClient(
     },
     select: {
       userId: true,
+      guestTokenHash: true,
+      guestDisplayName: true,
       status: true,
       pointsAwarded: true,
       scoredAt: true,
@@ -123,7 +149,7 @@ async function buildLeaderboardWithClient(
     },
   });
 
-  const byUser = new Map<
+  const byParticipant = new Map<
     string,
     {
       userId: string;
@@ -136,9 +162,22 @@ async function buildLeaderboardWithClient(
   >();
 
   for (const row of scoredRows) {
-    const existing = byUser.get(row.userId) ?? {
-      userId: row.userId,
-      displayName: row.user.name,
+    let participantId: string;
+    let displayName: string;
+
+    if (row.userId) {
+      participantId = row.userId;
+      displayName = row.user?.name ?? 'Fan';
+    } else if (row.guestTokenHash) {
+      participantId = deriveGuestLeaderboardId(row.guestTokenHash);
+      displayName = row.guestDisplayName ?? deriveGuestDisplayName(row.guestTokenHash);
+    } else {
+      continue;
+    }
+
+    const existing = byParticipant.get(participantId) ?? {
+      userId: participantId,
+      displayName,
       totalPoints: 0,
       correctPredictions: 0,
       totalScored: 0,
@@ -157,10 +196,10 @@ async function buildLeaderboardWithClient(
     } else if (!existing.lastScoreAt && row.scoredAt) {
       existing.lastScoreAt = row.scoredAt;
     }
-    byUser.set(row.userId, existing);
+    byParticipant.set(participantId, existing);
   }
 
-  const aggregates: RawLeaderboardAggregate[] = Array.from(byUser.values());
+  const aggregates: RawLeaderboardAggregate[] = Array.from(byParticipant.values());
   return rankLeaderboardEntries(aggregates);
 }
 
@@ -175,6 +214,13 @@ export class PrismaPredictionsRepository implements PredictionsRepository {
   }
 
   async submitPredictionAtomic(input: SubmitPredictionInput): Promise<SubmitPredictionResult> {
+    if (!input.userId && !input.guestTokenHash) {
+      throw new AppError(401, 'AUTHENTICATION_REQUIRED', 'Valid participant identity is required.');
+    }
+    if (input.userId && input.guestTokenHash) {
+      throw new AppError(400, 'INVALID_PARTICIPANT', 'Prediction must have exactly one owner.');
+    }
+
     const initialMatch = await this.findMatchRow(input.matchIdOrSlug);
     if (!initialMatch) {
       throw new AppError(404, 'MATCH_NOT_FOUND', `Match '${input.matchIdOrSlug}' was not found.`);
@@ -241,34 +287,70 @@ export class PrismaPredictionsRepository implements PredictionsRepository {
           );
         }
 
-        const existing = await tx.prediction.findUnique({
-          where: {
-            userId_matchId_innings_over: {
-              userId: input.userId,
-              matchId: match.id,
-              innings: input.innings,
-              over: input.over,
+        if (input.userId) {
+          const existing = await tx.prediction.findUnique({
+            where: {
+              userId_matchId_innings_over: {
+                userId: input.userId,
+                matchId: match.id,
+                innings: input.innings,
+                over: input.over,
+              },
             },
-          },
-          select: { id: true },
-        });
-        if (existing) {
-          throw new AppError(
-            409,
-            'DUPLICATE_PREDICTION',
-            'You have already submitted a prediction for this over.',
-          );
+            select: { id: true },
+          });
+          if (existing) {
+            throw new AppError(
+              409,
+              'DUPLICATE_PREDICTION',
+              'You have already submitted a prediction for this over.',
+            );
+          }
+        } else if (input.guestTokenHash) {
+          const existing = await tx.prediction.findUnique({
+            where: {
+              guestTokenHash_matchId_innings_over: {
+                guestTokenHash: input.guestTokenHash,
+                matchId: match.id,
+                innings: input.innings,
+                over: input.over,
+              },
+            },
+            select: { id: true },
+          });
+          if (existing) {
+            throw new AppError(
+              409,
+              'DUPLICATE_PREDICTION',
+              'You have already submitted a prediction for this over.',
+            );
+          }
         }
 
         const created = await tx.prediction.create({
-          data: {
-            userId: input.userId,
-            matchId: match.id,
-            innings: input.innings,
-            over: input.over,
-            bucket: toPrismaBucket(input.bucket),
-            status: 'pending',
-          },
+          data: input.userId
+            ? {
+                userId: input.userId,
+                guestTokenHash: null,
+                guestDisplayName: null,
+                matchId: match.id,
+                innings: input.innings,
+                over: input.over,
+                bucket: toPrismaBucket(input.bucket),
+                status: 'pending',
+              }
+            : {
+                userId: null,
+                guestTokenHash: input.guestTokenHash ?? null,
+                guestDisplayName:
+                  input.guestDisplayName ??
+                  (input.guestTokenHash ? deriveGuestDisplayName(input.guestTokenHash) : null),
+                matchId: match.id,
+                innings: input.innings,
+                over: input.over,
+                bucket: toPrismaBucket(input.bucket),
+                status: 'pending',
+              },
         });
 
         const totalPredictions = await tx.prediction.count({
@@ -292,6 +374,20 @@ export class PrismaPredictionsRepository implements PredictionsRepository {
           409,
           'DUPLICATE_PREDICTION',
           'You have already submitted a prediction for this over.',
+        );
+      }
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2003' &&
+        (String((error.meta as { field_name?: unknown } | undefined)?.field_name ?? '').includes(
+          'user_id',
+        ) ||
+          error.message.includes('predictions_user_id_fkey'))
+      ) {
+        throw new AppError(
+          401,
+          'SESSION_INVALID',
+          'Your session is no longer valid. Please log in again to submit a prediction.',
         );
       }
       throw error;
@@ -393,8 +489,6 @@ export class PrismaPredictionsRepository implements PredictionsRepository {
         timestamp,
       };
 
-      // Persist durable outbox events in the exact same transaction as scoring.
-      // Composite key (matchId, eventType, seq) with seq = innings * 1000 + over is unique per over.
       const outboxSeq = params.innings * 1000 + params.over;
       await tx.outboxEvent.createMany({
         data: [
@@ -435,6 +529,71 @@ export class PrismaPredictionsRepository implements PredictionsRepository {
       orderBy: [{ innings: 'asc' }, { over: 'asc' }],
     });
     return rows.map(mapPredictionRow);
+  }
+
+  async getGuestPredictions(
+    matchId: string,
+    guestTokenHash: string,
+  ): Promise<PredictionRecordResponse[]> {
+    const rows = await this.prisma.prediction.findMany({
+      where: { matchId, guestTokenHash },
+      orderBy: [{ innings: 'asc' }, { over: 'asc' }],
+    });
+    return rows.map(mapPredictionRow);
+  }
+
+  async claimGuestPredictionsAtomic(params: {
+    readonly matchIdOrSlug: string;
+    readonly userId: string;
+    readonly guestTokenHash: string;
+  }): Promise<ClaimGuestPredictionsResult> {
+    const initialMatch = await this.findMatchRow(params.matchIdOrSlug);
+    if (!initialMatch) {
+      throw new AppError(404, 'MATCH_NOT_FOUND', `Match '${params.matchIdOrSlug}' was not found.`);
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM matches WHERE id = ${initialMatch.id}::uuid FOR UPDATE`;
+
+      const [guestRows, userRows] = await Promise.all([
+        tx.prediction.findMany({
+          where: { matchId: initialMatch.id, guestTokenHash: params.guestTokenHash },
+          select: { id: true, innings: true, over: true },
+        }),
+        tx.prediction.findMany({
+          where: { matchId: initialMatch.id, userId: params.userId },
+          select: { innings: true, over: true },
+        }),
+      ]);
+
+      const existingKeys = new Set(userRows.map((r) => `${r.innings}:${r.over}`));
+      let claimedCount = 0;
+      let skippedConflictCount = 0;
+
+      for (const row of guestRows) {
+        const key = `${row.innings}:${row.over}`;
+        if (existingKeys.has(key)) {
+          skippedConflictCount += 1;
+          continue;
+        }
+        await tx.prediction.update({
+          where: { id: row.id },
+          data: {
+            userId: params.userId,
+            guestTokenHash: null,
+            guestDisplayName: null,
+          },
+        });
+        existingKeys.add(key);
+        claimedCount += 1;
+      }
+
+      return {
+        matchId: initialMatch.id,
+        claimedCount,
+        skippedConflictCount,
+      };
+    });
   }
 
   async getMatchPredictionResults(matchId: string): Promise<OverPredictionResultSummary[]> {

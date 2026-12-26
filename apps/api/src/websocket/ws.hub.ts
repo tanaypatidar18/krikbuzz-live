@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, Server } from 'node:http';
 import type { Socket } from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { BallBroadcastEvent } from '@krikbuzz/shared';
 import { toBallBroadcastEvent, type RealtimeEventBus } from '../realtime/realtime.bus.js';
 import type { RealtimeMetrics } from '../realtime/realtime.metrics.js';
+import type { MatchViewerPresence } from '../realtime/viewer-presence.js';
 import type { SimulatorRepository } from '../simulator/simulator.repository.js';
 import { ClientReplayBuffer } from './ws.client-buffer.js';
 import { isOriginAllowed, parseWsUpgradeQuery } from './ws.validation.js';
@@ -14,6 +16,8 @@ export interface WsHubOptions {
   readonly bus: RealtimeEventBus;
   readonly metrics: RealtimeMetrics;
   readonly allowedOrigins: readonly string[];
+  readonly viewerPresence?: MatchViewerPresence | undefined;
+  readonly onViewerConnected?: ((matchId: string) => void) | undefined;
   readonly maxConnections?: number;
   readonly maxConnectionsPerIpPerMinute?: number;
   readonly heartbeatIntervalMs?: number;
@@ -24,8 +28,10 @@ export interface WsHubOptions {
 interface ClientSession {
   readonly ws: WebSocket;
   readonly matchId: string;
+  readonly viewerId: string;
   readonly buffer: ClientReplayBuffer;
   isAlive: boolean;
+  detached: boolean;
 }
 
 export class WebSocketHub {
@@ -57,7 +63,7 @@ export class WebSocketHub {
     };
     this.options.server.on('upgrade', this.onUpgradeHandler);
 
-    const heartbeatMs = options.heartbeatIntervalMs ?? 30_000;
+    const heartbeatMs = options.heartbeatIntervalMs ?? 22_000;
     this.heartbeatTimer = setInterval(() => {
       this.runHeartbeat();
     }, heartbeatMs);
@@ -132,10 +138,19 @@ export class WebSocketHub {
     if (ws.readyState !== WebSocket.OPEN) return;
     if (ws.bufferedAmount > this.maxBufferedAmountBytes) {
       this.options.metrics.droppedMessages += 1;
-      ws.close(1013, 'Backpressure exceeded — reconnect to replay.');
+      try {
+        ws.close(1013, 'Backpressure exceeded — reconnect to replay.');
+      } catch {
+        // Ignore rapid close race.
+      }
       return;
     }
-    ws.send(JSON.stringify(event));
+    try {
+      ws.send(JSON.stringify(event));
+    } catch {
+      // Ignore send error on concurrently closing socket.
+      return;
+    }
     if (recordLatency) {
       const committedTs = Date.parse(event.timestamp);
       if (Number.isFinite(committedTs)) {
@@ -202,7 +217,9 @@ export class WebSocketHub {
     const session: ClientSession = {
       ws,
       matchId,
+      viewerId: randomUUID(),
       isAlive: true,
+      detached: false,
       buffer: new ClientReplayBuffer(sinceSeq, this.maxReplayBuffer, (event) => {
         this.sendEvent(ws, event, !replayState.isReplaying);
       }),
@@ -217,6 +234,16 @@ export class WebSocketHub {
     room.add(session);
     this.activeCount += 1;
     this.options.metrics.incrementConnection(matchId);
+    if (this.options.viewerPresence) {
+      void this.options.viewerPresence
+        .addViewer(matchId, session.viewerId)
+        .then(() => {
+          this.options.onViewerConnected?.(matchId);
+        })
+        .catch(() => undefined);
+    } else {
+      this.options.onViewerConnected?.(matchId);
+    }
 
     ws.on('pong', () => {
       session.isAlive = true;
@@ -226,14 +253,38 @@ export class WebSocketHub {
     ws.on('message', (raw) => {
       const text = raw.toString();
       if (text === 'ping') {
-        if (ws.readyState === WebSocket.OPEN) ws.send('pong');
+        session.isAlive = true;
+        if (ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send('pong');
+          } catch {
+            // Ignore close race.
+          }
+        }
+        return;
+      }
+      if (text === 'pong') {
+        session.isAlive = true;
         return;
       }
       try {
         const parsed = JSON.parse(text) as { type?: unknown };
-        if (parsed && typeof parsed === 'object' && parsed.type === 'ping') {
-          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'pong' }));
-          return;
+        if (parsed && typeof parsed === 'object') {
+          if (parsed.type === 'pong') {
+            session.isAlive = true;
+            return;
+          }
+          if (parsed.type === 'ping') {
+            session.isAlive = true;
+            if (ws.readyState === WebSocket.OPEN) {
+              try {
+                ws.send(JSON.stringify({ type: 'pong', timestamp: new Date().toISOString() }));
+              } catch {
+                // Ignore close race.
+              }
+            }
+            return;
+          }
         }
       } catch {
         // Non-JSON mutation/noise message; fall through to drop counter.
@@ -287,18 +338,31 @@ export class WebSocketHub {
       this.options.metrics.replayCount += 1;
       this.options.metrics.lastReplayDurationMs = performance.now() - replayStart;
     } catch {
-      ws.close(1011, 'Unable to initialize match replay.');
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        try {
+          ws.close(1011, 'Unable to initialize match replay.');
+        } catch {
+          // Ignore rapid close race.
+        }
+      }
       await this.detachClient(session);
     }
   }
 
   private async detachClient(session: ClientSession): Promise<void> {
+    if (session.detached) return;
+    session.detached = true;
     const room = this.rooms.get(session.matchId);
     if (!room || !room.has(session)) return;
 
     room.delete(session);
     this.activeCount = Math.max(0, this.activeCount - 1);
     this.options.metrics.decrementConnection(session.matchId);
+    if (this.options.viewerPresence) {
+      void this.options.viewerPresence
+        .removeViewer(session.matchId, session.viewerId)
+        .catch(() => undefined);
+    }
 
     if (room.size === 0) {
       this.rooms.delete(session.matchId);
@@ -332,7 +396,19 @@ export class WebSocketHub {
         }
         session.isAlive = false;
         if (session.ws.readyState === WebSocket.OPEN) {
-          session.ws.ping();
+          try {
+            session.ws.ping();
+            session.ws.send(
+              JSON.stringify({ type: 'heartbeat', timestamp: new Date().toISOString() }),
+            );
+          } catch {
+            // Ignore send error on concurrently closing socket.
+          }
+        }
+        if (this.options.viewerPresence?.refreshViewer) {
+          void this.options.viewerPresence
+            .refreshViewer(session.matchId, session.viewerId)
+            .catch(() => undefined);
         }
       }
     }

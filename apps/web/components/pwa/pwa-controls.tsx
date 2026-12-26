@@ -3,9 +3,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Bell, BellOff, Check, Download } from 'lucide-react';
 import {
+  fetchGuestPushStatusApi,
   fetchPushStatusApi,
   PushApiError,
+  subscribeGuestPushApi,
   subscribePushApi,
+  unsubscribeGuestPushApi,
   unsubscribePushApi,
   urlBase64ToUint8Array,
 } from '@/lib/api/push';
@@ -110,19 +113,35 @@ export function InstallAppButton() {
 }
 
 type PushUiState =
-  | 'loading'
-  | 'unsupported'
-  | 'unauthenticated'
-  | 'unconfigured'
-  | 'denied'
-  | 'idle'
-  | 'subscribed'
-  | 'busy';
+  'loading' | 'unsupported' | 'unconfigured' | 'denied' | 'idle' | 'subscribed' | 'busy';
 
-export function WicketAlertsToggle({ matchId }: { readonly matchId: string }) {
+export function WicketAlertsToggle({
+  matchId,
+  refreshKey = 0,
+}: {
+  readonly matchId: string;
+  readonly refreshKey?: number;
+}) {
   const [state, setState] = useState<PushUiState>('loading');
+  const [mode, setMode] = useState<'user' | 'guest'>('guest');
   const [publicKey, setPublicKey] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ text: string; isError: boolean } | null>(null);
+  const [onlineNonce, setOnlineNonce] = useState(0);
+
+  useEffect(() => {
+    const handleOnline = () => setOnlineNonce((n) => n + 1);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        setOnlineNonce((n) => n + 1);
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
 
   useEffect(() => {
     if (
@@ -140,30 +159,75 @@ export function WicketAlertsToggle({ matchId }: { readonly matchId: string }) {
       return;
     }
 
+    let isActive = true;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     const controller = new AbortController();
+
+    const scheduleTransientRetry = () => {
+      if (!isActive || retryTimer) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (isActive) setOnlineNonce((n) => n + 1);
+      }, 5000);
+    };
+
+    const applyStatus = (
+      status: {
+        configured: boolean;
+        publicKey: string | null;
+        subscribedCount: number;
+        matchIds: string[];
+      },
+      ownerMode: 'user' | 'guest',
+    ) => {
+      if (!isActive || controller.signal.aborted) return;
+      if (!status.configured || !status.publicKey) {
+        // Confirmed server response: VAPID keys genuinely unconfigured (do not retry loop).
+        setState('unconfigured');
+        return;
+      }
+      setMode(ownerMode);
+      setPublicKey(status.publicKey);
+      const alreadyMatchSubscribed =
+        status.subscribedCount > 0 &&
+        (status.matchIds.length === 0 || status.matchIds.includes(matchId));
+      setState(alreadyMatchSubscribed ? 'subscribed' : 'idle');
+    };
+
     void fetchPushStatusApi(controller.signal)
       .then((status) => {
-        if (!status.configured || !status.publicKey) {
-          setState('unconfigured');
-          return;
-        }
-        setPublicKey(status.publicKey);
-        const alreadyMatchSubscribed =
-          status.subscribedCount > 0 &&
-          (status.matchIds.length === 0 || status.matchIds.includes(matchId));
-        setState(alreadyMatchSubscribed ? 'subscribed' : 'idle');
+        applyStatus(status, 'user');
       })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
+      .catch(async (error: unknown) => {
+        if (!isActive || controller.signal.aborted) return;
         if (error instanceof PushApiError && error.status === 401) {
-          setState('unauthenticated');
+          try {
+            const guestStatus = await fetchGuestPushStatusApi(controller.signal);
+            applyStatus(guestStatus, 'guest');
+          } catch {
+            // Transient network failure — retry automatically instead of sticking unavailable.
+            if (isActive && !controller.signal.aborted) {
+              setState((prev) =>
+                prev === 'subscribed' || prev === 'idle' ? prev : 'unconfigured',
+              );
+              scheduleTransientRetry();
+            }
+          }
           return;
         }
-        setState('unconfigured');
+        if (isActive && !controller.signal.aborted) {
+          setState((prev) => (prev === 'subscribed' || prev === 'idle' ? prev : 'unconfigured'));
+          scheduleTransientRetry();
+        }
       });
 
-    return () => controller.abort();
-  }, [matchId]);
+    return () => {
+      isActive = false;
+      if (retryTimer) clearTimeout(retryTimer);
+      controller.abort();
+    };
+  }, [matchId, refreshKey, onlineNonce]);
 
   const handleSubscribe = useCallback(async () => {
     if (!publicKey) return;
@@ -173,21 +237,34 @@ export function WicketAlertsToggle({ matchId }: { readonly matchId: string }) {
       const permission = await Notification.requestPermission();
       if (permission !== 'granted') {
         setState(permission === 'denied' ? 'denied' : 'idle');
-        setFeedback(
-          permission === 'denied'
-            ? 'Notifications are blocked in your browser settings.'
-            : 'Notification permission was not granted.',
-        );
+        setFeedback({
+          text:
+            permission === 'denied'
+              ? 'Permission denied in your browser settings.'
+              : 'Notification permission was not granted.',
+          isError: true,
+        });
         return;
       }
 
       const registration = await navigator.serviceWorker.ready;
-      const existing = await registration.pushManager.getSubscription();
+      const expectedKeyBytes = urlBase64ToUint8Array(publicKey);
+      let existing = await registration.pushManager.getSubscription();
+      if (existing?.options.applicationServerKey) {
+        const currentBytes = new Uint8Array(existing.options.applicationServerKey);
+        const matches =
+          currentBytes.length === expectedKeyBytes.length &&
+          currentBytes.every((b, idx) => b === expectedKeyBytes[idx]);
+        if (!matches) {
+          await existing.unsubscribe();
+          existing = null;
+        }
+      }
       const subscription =
         existing ??
         (await registration.pushManager.subscribe({
           userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(publicKey),
+          applicationServerKey: expectedKeyBytes,
         }));
 
       const json = subscription.toJSON();
@@ -197,22 +274,61 @@ export function WicketAlertsToggle({ matchId }: { readonly matchId: string }) {
         throw new Error('Browser returned an incomplete push subscription.');
       }
 
-      await subscribePushApi({
+      const payload = {
         endpoint: subscription.endpoint,
         keys: { p256dh, auth },
         matchId,
         enabled: true,
-      });
+      };
+
+      if (mode === 'user') {
+        try {
+          await subscribePushApi(payload);
+        } catch (err) {
+          if (err instanceof PushApiError && err.status === 401) {
+            // Fall back seamlessly to guest subscription if auth session expired.
+            await subscribeGuestPushApi(payload);
+            setMode('guest');
+          } else {
+            throw err;
+          }
+        }
+      } else {
+        await subscribeGuestPushApi(payload);
+      }
 
       setState('subscribed');
-      setFeedback('Wicket alerts enabled for this match.');
+      setFeedback({ text: 'Wicket alerts enabled for this match.', isError: false });
     } catch (error) {
+      if (error instanceof PushApiError) {
+        setState('idle');
+        setFeedback({ text: error.message, isError: true });
+        return;
+      }
       setState('idle');
-      setFeedback(
-        error instanceof Error ? error.message : 'Could not enable wicket alerts right now.',
-      );
+      if (error instanceof DOMException) {
+        if (error.name === 'NotAllowedError') {
+          setState('denied');
+          setFeedback({ text: 'Permission denied in your browser settings.', isError: true });
+          return;
+        }
+        if (error.name === 'AbortError') {
+          setFeedback({
+            text: 'Browser push service rejected the subscription. Verify HTTPS/localhost and try again.',
+            isError: true,
+          });
+          return;
+        }
+      }
+      setFeedback({
+        text:
+          error instanceof Error && error.message
+            ? error.message
+            : 'Could not enable wicket alerts right now.',
+        isError: true,
+      });
     }
-  }, [matchId, publicKey]);
+  }, [matchId, mode, publicKey]);
 
   const handleUnsubscribe = useCallback(async () => {
     setFeedback(null);
@@ -221,20 +337,25 @@ export function WicketAlertsToggle({ matchId }: { readonly matchId: string }) {
       const registration = await navigator.serviceWorker.ready;
       const existing = await registration.pushManager.getSubscription();
       if (existing) {
-        await unsubscribePushApi(existing.endpoint);
+        if (mode === 'user') {
+          await unsubscribePushApi(existing.endpoint);
+        } else {
+          await unsubscribeGuestPushApi(existing.endpoint);
+        }
         await existing.unsubscribe();
       }
       setState('idle');
-      setFeedback('Wicket alerts disabled.');
+      setFeedback({ text: 'Wicket alerts disabled.', isError: false });
     } catch (error) {
       setState('subscribed');
-      setFeedback(
-        error instanceof Error ? error.message : 'Could not disable wicket alerts right now.',
-      );
+      setFeedback({
+        text: error instanceof Error ? error.message : 'Could not disable wicket alerts right now.',
+        isError: true,
+      });
     }
-  }, []);
+  }, [mode]);
 
-  if (state === 'loading' || state === 'unsupported' || state === 'unauthenticated') {
+  if (state === 'loading' || state === 'unsupported') {
     return null;
   }
 
@@ -254,23 +375,24 @@ export function WicketAlertsToggle({ matchId }: { readonly matchId: string }) {
       <StatusBadge tone="warning">
         <span className="inline-flex items-center gap-1">
           <BellOff className="h-3 w-3" aria-hidden="true" />
-          Alerts Blocked
+          Permission Denied
         </span>
       </StatusBadge>
     );
   }
 
   return (
-    <div className="flex flex-col items-start gap-1 lg:items-end">
+    <span className="relative inline-flex items-center">
       {state === 'subscribed' ? (
         <Button
           type="button"
           variant="secondary"
           size="sm"
+          title="Wicket alerts enabled for this match. Click to disable."
           onClick={() => void handleUnsubscribe()}
           leftIcon={<Bell className="h-3.5 w-3.5 text-accent" aria-hidden="true" />}
         >
-          Wicket Alerts On
+          Enabled
         </Button>
       ) : (
         <Button
@@ -278,17 +400,26 @@ export function WicketAlertsToggle({ matchId }: { readonly matchId: string }) {
           variant="secondary"
           size="sm"
           disabled={state === 'busy'}
+          title="Enable browser wicket alerts for this match."
           onClick={() => void handleSubscribe()}
           leftIcon={<Bell className="h-3.5 w-3.5" aria-hidden="true" />}
         >
-          {state === 'busy' ? 'Updating...' : 'Wicket Alerts'}
+          {state === 'busy' ? 'Updating...' : 'Enable Alerts'}
         </Button>
       )}
       {feedback ? (
-        <span role="status" className="text-[11px] text-ink-muted">
-          {feedback}
+        <span role="status" aria-live="polite" className="sr-only">
+          {feedback.text}
         </span>
       ) : null}
-    </div>
+      {feedback?.isError ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute bottom-full left-0 z-20 mb-2 w-max max-w-[260px] rounded-md border border-wicket/40 bg-elevated px-2.5 py-1.5 text-[11px] leading-snug text-wicket shadow-lg lg:left-auto lg:right-0"
+        >
+          {feedback.text}
+        </span>
+      ) : null}
+    </span>
   );
 }

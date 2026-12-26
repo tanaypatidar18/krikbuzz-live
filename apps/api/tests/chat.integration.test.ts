@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ChatHistoryResponse, ChatMessageItem, ModerationDecision } from '@krikbuzz/shared';
 import { createAppBundle } from '../src/app.js';
 import {
+  LayeredModerationProvider,
+  LocalFallbackModerationProvider,
   ModerationUnavailableError,
   type ChatModerationProvider,
 } from '../src/chat/chat.moderation.js';
@@ -18,6 +20,11 @@ import type {
 } from '../src/chat/chat.repository.js';
 import { encodeChatCursor } from '../src/chat/chat.repository.js';
 import { getEnv } from '../src/config/env.js';
+import {
+  deriveGuestDisplayName,
+  deriveGuestLeaderboardId,
+  GUEST_PREDICTION_COOKIE_NAME,
+} from '../src/predictions/guest-identity.js';
 import { InMemoryEventBus } from '../src/realtime/realtime.bus.js';
 import { RealtimeMetrics } from '../src/realtime/realtime.metrics.js';
 import { WebSocketHub } from '../src/websocket/ws.hub.js';
@@ -43,12 +50,33 @@ class InMemoryChatRepository implements ChatRepository {
   constructor(private readonly userRepo: InMemoryUserRepository) {}
 
   async createApprovedMessage(input: CreateApprovedChatInput): Promise<ChatMessageItem> {
-    const user = await this.userRepo.findById(input.userId);
+    if (input.userId) {
+      const user = await this.userRepo.findById(input.userId);
+      const msg: StoredMsg = {
+        id: randomUUID(),
+        matchId: input.matchId,
+        userId: input.userId,
+        displayName: user?.name ?? 'Fan',
+        text: input.text,
+        createdAt: new Date(Date.now() + this.messages.length),
+      };
+      this.messages.push(msg);
+      return {
+        id: msg.id,
+        matchId: msg.matchId,
+        userId: msg.userId,
+        displayName: msg.displayName,
+        text: msg.text,
+        createdAt: msg.createdAt.toISOString(),
+      };
+    }
+
+    const hash = input.guestTokenHash ?? '';
     const msg: StoredMsg = {
       id: randomUUID(),
       matchId: input.matchId,
-      userId: input.userId,
-      displayName: user?.name ?? 'Fan',
+      userId: deriveGuestLeaderboardId(hash),
+      displayName: input.guestDisplayName ?? deriveGuestDisplayName(hash),
       text: input.text,
       createdAt: new Date(Date.now() + this.messages.length),
     };
@@ -133,7 +161,7 @@ async function setupServer(options?: {
   readonly sharedSimRepo?: InMemorySimulatorRepository;
   readonly sharedChatRepo?: InMemoryChatRepository;
   readonly sharedUserRepo?: InMemoryUserRepository;
-  readonly moderation?: MockModerationProvider;
+  readonly moderation?: ChatModerationProvider;
 }) {
   const userRepo = options?.sharedUserRepo ?? new InMemoryUserRepository();
   const outbox = new InMemoryOutboxRepository();
@@ -218,11 +246,8 @@ afterEach(async () => {
 });
 
 describe('Phase 7 — Fan Chat, Moderation, Rate Limit & WebSocket Integration', () => {
-  it('enforces auth (401), strict input (422), impersonation block, moderation (422), and fail-closed outage (503)', async () => {
+  it('enforces strict input (422), impersonation block, moderation (422), and fail-closed outage (503)', async () => {
     const ctx = await setupServer();
-
-    await request(ctx.baseUrl).post('/api/matches/demo/chat').send({ text: 'Hello!' }).expect(401);
-
     const fan = await ctx.signupFan('Aarav Fan', 'aarav@example.com');
 
     // Empty / whitespace / spoofed userId -> 422
@@ -260,13 +285,17 @@ describe('Phase 7 — Fan Chat, Moderation, Rate Limit & WebSocket Integration',
       .expect(422);
 
     // Moderation outage -> 503 fail-closed & NOT persisted
-    ctx.moderation.forceUnavailable = true;
+    if (ctx.moderation instanceof MockModerationProvider) {
+      ctx.moderation.forceUnavailable = true;
+    }
     await request(ctx.baseUrl)
       .post('/api/matches/demo/chat')
       .set('Authorization', `Bearer ${fan.token}`)
       .send({ text: 'Nice bowling!' })
       .expect(503);
-    ctx.moderation.forceUnavailable = false;
+    if (ctx.moderation instanceof MockModerationProvider) {
+      ctx.moderation.forceUnavailable = false;
+    }
 
     expect(ctx.chatRepo.messages).toHaveLength(0);
   });
@@ -440,5 +469,235 @@ describe('Phase 7 — Fan Chat, Moderation, Rate Limit & WebSocket Integration',
     demoClientB.close();
     otherClientB.close();
     await sharedBus.close();
+  });
+
+  it('supports guest viewing, HttpOnly identity persistence, moderation (422), admin block, invalid cookie/Bearer handling, and real-time WS broadcasts', async () => {
+    const ctx = await setupServer();
+
+    await request(ctx.baseUrl).get('/api/matches/demo/chat').expect(200);
+    const anonMe = await request(ctx.baseUrl).get('/api/matches/demo/chat/me').expect(200);
+    expect(anonMe.body.participantType).toBe('guest');
+    expect(anonMe.body.displayName).toBeNull();
+    expect(anonMe.headers['set-cookie']).toBeUndefined();
+
+    const badMe = await request(ctx.baseUrl)
+      .get('/api/matches/demo/chat/me')
+      .set('Cookie', `${GUEST_PREDICTION_COOKIE_NAME}=bad!short`)
+      .expect(200);
+    expect(badMe.body.displayName).toBeNull();
+
+    await request(ctx.baseUrl)
+      .post('/api/matches/demo/chat')
+      .set('Authorization', 'Bearer invalid.jwt.token')
+      .send({ text: 'Hello' })
+      .expect(401);
+
+    const wsGuest = new WebSocket(`${ctx.wsUrl}?matchId=demo&since=0`);
+    const wsEvents: { type: string; displayName?: string; text?: string }[] = [];
+    wsGuest.on('message', (raw) => {
+      try {
+        wsEvents.push(
+          JSON.parse(raw.toString()) as { type: string; displayName?: string; text?: string },
+        );
+      } catch {
+        // ignore
+      }
+    });
+    await new Promise<void>((r) => wsGuest.once('open', () => r()));
+    await new Promise((r) => setTimeout(r, 30));
+
+    const send1 = await request(ctx.baseUrl)
+      .post('/api/matches/demo/chat')
+      .set('Cookie', `${GUEST_PREDICTION_COOKIE_NAME}=bad!short`)
+      .send({ text: 'Great bowling spell!' })
+      .expect(201);
+    expect(send1.body.participantType).toBe('guest');
+    expect(send1.body.displayName).toMatch(/^Guest-\d{4}$/);
+    const setCookieStr = String(send1.headers['set-cookie']);
+    expect(setCookieStr).toContain('HttpOnly');
+    const guestCookie = setCookieStr.split(';')[0] ?? setCookieStr;
+    const rawToken = guestCookie.split('=')[1] ?? '';
+    expect(JSON.stringify(send1.body)).not.toContain(rawToken);
+
+    const meAfter = await request(ctx.baseUrl)
+      .get('/api/matches/demo/chat/me')
+      .set('Cookie', guestCookie)
+      .expect(200);
+    expect(meAfter.body.displayName).toBe(send1.body.displayName);
+    expect(meAfter.body.participantId).toBe(send1.body.participantId);
+
+    await request(ctx.baseUrl)
+      .post('/api/matches/demo/chat')
+      .set('Cookie', guestCookie)
+      .send({ text: 'You are an idiot!' })
+      .expect(422);
+
+    await request(ctx.baseUrl)
+      .post('/api/matches/demo/simulate')
+      .set('Cookie', guestCookie)
+      .send({ action: 'step' })
+      .expect(401);
+
+    await new Promise((r) => setTimeout(r, 60));
+    const chatEvents = wsEvents.filter((e) => e.type === 'chat_message');
+    expect(chatEvents).toHaveLength(1);
+    expect(chatEvents[0]?.text).toBe('Great bowling spell!');
+    expect(chatEvents[0]?.displayName).toBe(send1.body.displayName);
+    expect(ctx.chatRepo.messages).toHaveLength(1);
+
+    wsGuest.close();
+  });
+
+  it('enforces 5 msgs/10s rate limit on concurrent guest requests across 2 API instances', async () => {
+    const sharedBus = new InMemoryEventBus();
+    const sharedLimiter = new InMemoryChatRateLimiter();
+    const sharedSimRepo = new InMemorySimulatorRepository(new InMemoryOutboxRepository());
+    const sharedUserRepo = new InMemoryUserRepository();
+    const sharedChatRepo = new InMemoryChatRepository(sharedUserRepo);
+
+    const instA = await setupServer({
+      sharedBus,
+      sharedLimiter,
+      sharedSimRepo,
+      sharedUserRepo,
+      sharedChatRepo,
+    });
+    const instB = await setupServer({
+      sharedBus,
+      sharedLimiter,
+      sharedSimRepo,
+      sharedUserRepo,
+      sharedChatRepo,
+    });
+
+    const first = await request(instA.baseUrl)
+      .post('/api/matches/demo/chat')
+      .send({ text: 'guest msg 1' })
+      .expect(201);
+    const guestCookie = String(first.headers['set-cookie']).split(';')[0] ?? '';
+
+    const rest = await Promise.all([
+      request(instB.baseUrl)
+        .post('/api/matches/demo/chat')
+        .set('Cookie', guestCookie)
+        .send({ text: 'guest msg 2' }),
+      request(instA.baseUrl)
+        .post('/api/matches/demo/chat')
+        .set('Cookie', guestCookie)
+        .send({ text: 'guest msg 3' }),
+      request(instB.baseUrl)
+        .post('/api/matches/demo/chat')
+        .set('Cookie', guestCookie)
+        .send({ text: 'guest msg 4' }),
+      request(instA.baseUrl)
+        .post('/api/matches/demo/chat')
+        .set('Cookie', guestCookie)
+        .send({ text: 'guest msg 5' }),
+      request(instB.baseUrl)
+        .post('/api/matches/demo/chat')
+        .set('Cookie', guestCookie)
+        .send({ text: 'guest msg 6' }),
+      request(instA.baseUrl)
+        .post('/api/matches/demo/chat')
+        .set('Cookie', guestCookie)
+        .send({ text: 'guest msg 7' }),
+    ]);
+
+    const accepted = 1 + rest.filter((r) => r.status === 201).length;
+    const rateLimited = rest.filter((r) => r.status === 429).length;
+    expect(accepted).toBe(5);
+    expect(rateLimited).toBe(2);
+
+    await sharedBus.close();
+  });
+
+  it('uses local fallback when Gemini returns 429 (guests & auth), marks provenance honestly, blocks abuse (422), and fails closed (503) if both layers fail', async () => {
+    const mock429Gemini = new MockModerationProvider();
+    mock429Gemini.forceUnavailable = true;
+    const layered = new LayeredModerationProvider(
+      {
+        name: 'gemini',
+        async moderate() {
+          throw new ModerationUnavailableError('HTTP 429 quota exceeded', {
+            statusCode: 429,
+            isQuotaError: true,
+          });
+        },
+      },
+      new LocalFallbackModerationProvider(),
+    );
+
+    const ctx = await setupServer({ moderation: layered });
+    const fan = await ctx.signupFan('Fallback Fan', 'fallback@example.com');
+
+    // Attach WS listener to verify rejected fallback messages are NEVER broadcast.
+    const wsClient = new WebSocket(`${ctx.wsUrl}?matchId=demo&since=0`);
+    const wsChats: { text?: string }[] = [];
+    wsClient.on('message', (raw) => {
+      try {
+        const parsed = JSON.parse(raw.toString()) as { type?: string; text?: string };
+        if (parsed.type === 'chat_message') wsChats.push(parsed);
+      } catch {
+        // ignore
+      }
+    });
+    await new Promise<void>((r) => wsClient.once('open', () => r()));
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Guest harmless message passes via local fallback with honest provenance.
+    const guestOk = await request(ctx.baseUrl)
+      .post('/api/matches/demo/chat')
+      .send({ text: 'Great match today!' })
+      .expect(201);
+    expect(guestOk.body.moderation.source).toBe('local_fallback');
+    expect(guestOk.body.moderation.source).not.toBe('gemini');
+
+    // Guest abusive message rejected with 422 via local fallback, NOT persisted, NOT broadcast.
+    const guestCookie = String(guestOk.headers['set-cookie']).split(';')[0] ?? '';
+    const guestBad = await request(ctx.baseUrl)
+      .post('/api/matches/demo/chat')
+      .set('Cookie', guestCookie)
+      .send({ text: 'You are an idiot!' })
+      .expect(422);
+    expect(guestBad.body.error.code).toBe('MESSAGE_REJECTED');
+
+    // Authenticated harmless message also passes via local fallback.
+    const authOk = await request(ctx.baseUrl)
+      .post('/api/matches/demo/chat')
+      .set('Authorization', `Bearer ${fan.token}`)
+      .send({ text: 'Brilliant bowling spell!' })
+      .expect(201);
+    expect(authOk.body.moderation.source).toBe('local_fallback');
+
+    await new Promise((r) => setTimeout(r, 60));
+    expect(ctx.chatRepo.messages).toHaveLength(2);
+    expect(wsChats.map((m) => m.text)).toEqual(['Great match today!', 'Brilliant bowling spell!']);
+    expect(layered.getMetrics().geminiQuotaExhausted).toBe(1);
+    expect(layered.getMetrics().fallbackApproved).toBe(2);
+    expect(layered.getMetrics().fallbackRejected).toBe(1);
+    wsClient.close();
+
+    // If BOTH Gemini AND fallback fail, fail closed with HTTP 503, persist nothing, broadcast nothing.
+    const bothBroken = new LayeredModerationProvider(
+      {
+        name: 'gemini',
+        async moderate() {
+          throw new ModerationUnavailableError('HTTP 429', { statusCode: 429, isQuotaError: true });
+        },
+      },
+      {
+        name: 'local_fallback',
+        async moderate() {
+          throw new Error('Unexpected fallback failure');
+        },
+      },
+    );
+    const brokenCtx = await setupServer({ moderation: bothBroken });
+    await request(brokenCtx.baseUrl)
+      .post('/api/matches/demo/chat')
+      .send({ text: 'Should not post' })
+      .expect(503);
+    expect(brokenCtx.chatRepo.messages).toHaveLength(0);
+    expect(bothBroken.getMetrics().bothUnavailable).toBe(1);
   });
 });
