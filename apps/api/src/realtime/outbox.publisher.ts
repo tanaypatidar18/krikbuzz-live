@@ -68,6 +68,14 @@ export class OutboxPublisher {
           this.needsReflush = false;
           const pending = await this.outbox.fetchPending(this.batchSize);
 
+          if (pending.length === 0) {
+            if (this.metrics) {
+              this.metrics.outboxPendingCount = 0;
+            }
+            continue;
+          }
+
+          let failedInBatch = 0;
           for (const record of pending) {
             try {
               if (record.payload.type === 'ball') {
@@ -83,6 +91,7 @@ export class OutboxPublisher {
                 this.metrics.eventsPublished += 1;
               }
             } catch (error) {
+              failedInBatch += 1;
               const message = error instanceof Error ? error.message : 'Publish failure';
               const nextAttempts = record.attempts + 1;
               if (nextAttempts >= this.maxAttempts) {
@@ -104,7 +113,12 @@ export class OutboxPublisher {
           }
 
           if (this.metrics) {
-            this.metrics.outboxPendingCount = await this.outbox.countPending();
+            // Avoid an extra DB round-trip when the fetched batch drained cleanly and was below batchSize.
+            if (pending.length < this.batchSize && failedInBatch === 0) {
+              this.metrics.outboxPendingCount = 0;
+            } else {
+              this.metrics.outboxPendingCount = await this.outbox.countPending();
+            }
           }
         } while (this.needsReflush);
       } catch (error) {

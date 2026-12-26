@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { toBallBroadcastEvent } from '../realtime/realtime.bus.js';
 import {
@@ -32,6 +33,39 @@ export interface StepTransactionResult {
   readonly transition: 'delivery' | 'innings_break' | 'match_completed';
 }
 
+export interface FastCommitDeliveryParams {
+  readonly matchId: string;
+  readonly matchSlug: string | null;
+  readonly expectedPrevSeq: number;
+  readonly inningsId: string;
+  readonly inningsNumber: number;
+  readonly seq: number;
+  readonly overNumber: number;
+  readonly ballNumber: number;
+  readonly runsBat: number;
+  readonly extras: number;
+  readonly extraType: BallExtraType;
+  readonly totalRuns: number;
+  readonly isLegal: boolean;
+  readonly isWicket: boolean;
+  readonly wicketType: WicketType | null;
+  readonly batter: string;
+  readonly nonStriker: string | null;
+  readonly dismissedBatter: string | null;
+  readonly bowler: string;
+  readonly nextInningsStatus: InningsStatus;
+  readonly nextMatchStatus: MatchStatus;
+  readonly nextCurrentInnings: number;
+  readonly nextTargetRuns: number | null;
+  readonly resultSummary: string | null;
+}
+
+export type FastCommitDeliveryResult =
+  | { readonly status: 'committed'; readonly ball: StoredBallRecord }
+  | { readonly status: 'stale'; readonly actualLastSeq: number }
+  | { readonly status: 'completed' }
+  | { readonly status: 'not_found' };
+
 export interface SimulatorRepository {
   ensureDemoMatch(): Promise<StoredMatchRecord>;
   listMatches(): Promise<StoredMatchRecord[]>;
@@ -44,6 +78,7 @@ export interface SimulatorRepository {
     readonly matchId: string;
     readonly seed?: string | undefined;
   }): Promise<StepTransactionResult>;
+  commitDeliveryFastAtomic?(params: FastCommitDeliveryParams): Promise<FastCommitDeliveryResult>;
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -305,6 +340,193 @@ export class PrismaSimulatorRepository implements SimulatorRepository {
           transition,
         };
       });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new SequenceConflictError();
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Single round-trip atomic delivery commit using PostgreSQL data-modifying CTEs.
+   * Acquires the exact same `FOR UPDATE` row lock on `matches` used by prediction
+   * locking, verifies `MAX(seq) = expectedPrevSeq` under the lock, and atomically
+   * inserts `balls` + `outbox_events` and updates `innings` + `matches` in one
+   * implicit transaction (eliminating ~13 cross-region round-trips per tick).
+   */
+  async commitDeliveryFastAtomic(
+    params: FastCommitDeliveryParams,
+  ): Promise<FastCommitDeliveryResult> {
+    const ballId = randomUUID();
+    const outboxId = randomUUID();
+    const provisionalCreatedAt = new Date();
+    const provisionalBall: StoredBallRecord = {
+      id: ballId,
+      matchId: params.matchId,
+      inningsId: params.inningsId,
+      seq: params.seq,
+      overNumber: params.overNumber,
+      ballNumber: params.ballNumber,
+      runsBat: params.runsBat,
+      extras: params.extras,
+      extraType: params.extraType,
+      totalRuns: params.totalRuns,
+      isLegal: params.isLegal,
+      isWicket: params.isWicket,
+      wicketType: params.wicketType,
+      batter: params.batter,
+      nonStriker: params.nonStriker,
+      dismissedBatter: params.dismissedBatter,
+      bowler: params.bowler,
+      createdAt: provisionalCreatedAt,
+    };
+    const outboxPayload = toBallBroadcastEvent(provisionalBall, {
+      inningsNumber: params.inningsNumber,
+      matchSlug: params.matchSlug,
+    });
+    const payloadJson = JSON.stringify(outboxPayload);
+
+    try {
+      const rows = await this.prisma.$queryRaw<
+        {
+          ball: {
+            id: string;
+            matchId: string;
+            inningsId: string;
+            seq: number;
+            overNumber: number;
+            ballNumber: number;
+            runsBat: number;
+            extras: number;
+            extraType: BallExtraType;
+            totalRuns: number;
+            isLegal: boolean;
+            isWicket: boolean;
+            wicketType: WicketType | null;
+            batter: string;
+            nonStriker: string | null;
+            dismissedBatter: string | null;
+            bowler: string;
+            createdAt: string;
+          } | null;
+          match_status: MatchStatus | null;
+          actual_last_seq: number;
+        }[]
+      >`
+        WITH locked_match AS (
+          SELECT id, status
+          FROM "public"."matches"
+          WHERE id = ${params.matchId}::uuid
+          FOR UPDATE
+        ),
+        max_seq AS (
+          SELECT COALESCE(MAX(seq), 0)::int AS last_seq
+          FROM "public"."balls"
+          WHERE match_id = ${params.matchId}::uuid
+        ),
+        guard AS (
+          SELECT lm.id
+          FROM locked_match lm
+          CROSS JOIN max_seq ms
+          WHERE lm.status NOT IN ('completed'::"MatchStatus", 'abandoned'::"MatchStatus")
+            AND ms.last_seq = ${params.expectedPrevSeq}
+        ),
+        ins_ball AS (
+          INSERT INTO "public"."balls" (
+            id, match_id, innings_id, seq, over_number, ball_number,
+            runs_bat, extras, extra_type, total_runs, is_legal, is_wicket,
+            wicket_type, batter, non_striker, dismissed_batter, bowler, created_at
+          )
+          SELECT
+            ${ballId}::uuid, g.id, ${params.inningsId}::uuid, ${params.seq}, ${params.overNumber}, ${params.ballNumber},
+            ${params.runsBat}, ${params.extras}, ${params.extraType}::"ExtraType", ${params.totalRuns}, ${params.isLegal}, ${params.isWicket},
+            ${params.wicketType}::"WicketType", ${params.batter}, ${params.nonStriker}, ${params.dismissedBatter}, ${params.bowler}, NOW()
+          FROM guard g
+          RETURNING *
+        ),
+        ins_outbox AS (
+          INSERT INTO "public"."outbox_events" (
+            id, match_id, seq, event_type, payload, status, attempts, next_attempt_at, created_at
+          )
+          SELECT
+            ${outboxId}::uuid,
+            ib.match_id,
+            ib.seq,
+            'ball',
+            jsonb_set(
+              ${payloadJson}::jsonb,
+              '{timestamp}',
+              to_jsonb(to_char(ib.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+            ),
+            'pending'::"OutboxStatus",
+            0,
+            NOW(),
+            NOW()
+          FROM ins_ball ib
+          RETURNING id
+        ),
+        upd_innings AS (
+          UPDATE "public"."innings"
+          SET status = ${params.nextInningsStatus}::"InningsStatus"
+          WHERE id = ${params.inningsId}::uuid
+            AND EXISTS (SELECT 1 FROM ins_ball)
+        ),
+        upd_match AS (
+          UPDATE "public"."matches"
+          SET status = ${params.nextMatchStatus}::"MatchStatus",
+              current_innings = ${params.nextCurrentInnings},
+              target_runs = ${params.nextTargetRuns},
+              result_summary = ${params.resultSummary},
+              updated_at = NOW()
+          WHERE id = ${params.matchId}::uuid
+            AND EXISTS (SELECT 1 FROM ins_ball)
+        )
+        SELECT
+          (
+            SELECT json_build_object(
+              'id', ib.id,
+              'matchId', ib.match_id,
+              'inningsId', ib.innings_id,
+              'seq', ib.seq,
+              'overNumber', ib.over_number,
+              'ballNumber', ib.ball_number,
+              'runsBat', ib.runs_bat,
+              'extras', ib.extras,
+              'extraType', ib.extra_type,
+              'totalRuns', ib.total_runs,
+              'isLegal', ib.is_legal,
+              'isWicket', ib.is_wicket,
+              'wicketType', ib.wicket_type,
+              'batter', ib.batter,
+              'nonStriker', ib.non_striker,
+              'dismissedBatter', ib.dismissed_batter,
+              'bowler', ib.bowler,
+              'createdAt', to_char(ib.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+            )
+            FROM ins_ball ib
+          ) AS ball,
+          (SELECT lm.status FROM locked_match lm) AS match_status,
+          (SELECT ms.last_seq FROM max_seq ms) AS actual_last_seq;
+      `;
+
+      const row = rows[0];
+      if (!row || row.match_status === null) {
+        return { status: 'not_found' };
+      }
+      if (!row.ball) {
+        if (row.match_status === 'completed' || row.match_status === 'abandoned') {
+          return { status: 'completed' };
+        }
+        return { status: 'stale', actualLastSeq: row.actual_last_seq };
+      }
+      return {
+        status: 'committed',
+        ball: {
+          ...row.ball,
+          createdAt: new Date(row.ball.createdAt),
+        },
+      };
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw new SequenceConflictError();

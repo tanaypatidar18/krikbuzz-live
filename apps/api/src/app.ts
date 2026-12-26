@@ -267,7 +267,7 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
     if (outboxRepo) {
       outboxPublisher = new OutboxPublisher(outboxRepo, eventBus, {
         metrics: realtimeMetrics,
-        pollIntervalMs: options.outboxPollIntervalMs ?? 250,
+        pollIntervalMs: options.outboxPollIntervalMs ?? 3_000,
       });
     }
 
@@ -319,6 +319,7 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
         Boolean(env.DATABASE_URL && !options.simulatorRepository);
       commentaryWorker = new CommentaryWorker(commentaryRepo, commentaryProvider, eventBus, {
         primaryProvider: env.AI_COMMENTARY_PROVIDER,
+        pollIntervalMs: 10_000,
         ...(enableViewerGating ? { viewerPresence } : {}),
       });
     }
@@ -342,7 +343,9 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
     if (pushRepo && pushJobRepo) {
       const vapid = isConfiguredVapid(env);
       const sender = options.pushSender ?? (vapid ? new WebPushSender(vapid) : null);
-      pushService = new PushNotificationService(pushRepo, pushJobRepo, vapid, sender);
+      pushService = new PushNotificationService(pushRepo, pushJobRepo, vapid, sender, {
+        pollIntervalMs: 10_000,
+      });
       app.use(
         '/api/push',
         createPushRouter({
@@ -369,9 +372,12 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
         if (outboxPublisher) {
           void outboxPublisher.flush();
         }
-        // Automatically score any completed over predictions after delivery commit.
+        // Automatically score completed over predictions only when an over completes (legal ball 6).
         const firstBall = deliveries[0];
-        if (predictionsService && firstBall) {
+        const overCompleted = Boolean(
+          firstBall && firstBall.isLegal && firstBall.ballNumber === 6,
+        );
+        if (predictionsService && firstBall && (overCompleted || firstBall.isWicket)) {
           void predictionsService
             .scorePendingCompletedOvers(firstBall.matchId)
             .catch((error: unknown) => {
@@ -395,7 +401,7 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
             );
           });
         }
-        if (summaryService && firstBall) {
+        if (summaryService && firstBall && (overCompleted || firstBall.isWicket)) {
           void (async () => {
             const inningsList = await simulatorRepository?.getInnings(firstBall.matchId);
             if (!inningsList) return;
@@ -414,14 +420,15 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
             );
           });
         }
-        // Non-blocking async wicket push notification dispatch.
-        if (pushService && firstBall) {
+        // Non-blocking async wicket push notification dispatch (skip DB lookup on non-wickets).
+        const wicketDeliveries = deliveries.filter(
+          (d) => d.isWicket && d.wicketType !== 'retired_hurt',
+        );
+        if (pushService && firstBall && wicketDeliveries.length > 0) {
           void (async () => {
             const match = await simulatorRepository?.findMatchByIdOrSlug(firstBall.matchId);
-            for (const d of deliveries) {
-              if (d.isWicket && d.wicketType !== 'retired_hurt') {
-                await pushService?.dispatchForDelivery(d, match?.slug ?? null);
-              }
+            for (const d of wicketDeliveries) {
+              await pushService?.dispatchForDelivery(d, match?.slug ?? null);
             }
           })().catch((error: unknown) => {
             console.warn(
