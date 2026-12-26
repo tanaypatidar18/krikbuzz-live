@@ -26,6 +26,12 @@ interface CachedMatchSnapshot {
   balls: StoredBallRecord[];
 }
 
+export interface DeliveryCommittedMeta {
+  readonly outboxId?: string | undefined;
+  readonly matchSlug?: string | null | undefined;
+  readonly inningsNumber?: number | undefined;
+}
+
 export class SimulatorService {
   private readonly snapshots = new Map<string, CachedMatchSnapshot>();
 
@@ -34,7 +40,7 @@ export class SimulatorService {
     private readonly lock: SimulatorLock,
     private readonly ownerId: string = createLockOwnerId('sim'),
     private readonly onDeliveryCommitted?:
-      ((deliveries: readonly StoredBallRecord[]) => void) | undefined,
+      ((deliveries: readonly StoredBallRecord[], meta?: DeliveryCommittedMeta) => void) | undefined,
   ) {}
 
   private invalidateSnapshot(matchId: string): void {
@@ -204,7 +210,11 @@ export class SimulatorService {
         updatedAt: commitResult.ball.createdAt,
       };
 
-      this.onDeliveryCommitted?.([commitResult.ball]);
+      this.onDeliveryCommitted?.([commitResult.ball], {
+        outboxId: commitResult.outboxId,
+        matchSlug: snap.match.slug,
+        inningsNumber: draft.inningsNumber,
+      });
 
       const transition: SimulationStepResult['transition'] =
         lifecycle.nextMatchStatus === 'completed'

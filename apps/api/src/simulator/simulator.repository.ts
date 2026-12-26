@@ -61,7 +61,7 @@ export interface FastCommitDeliveryParams {
 }
 
 export type FastCommitDeliveryResult =
-  | { readonly status: 'committed'; readonly ball: StoredBallRecord }
+  | { readonly status: 'committed'; readonly ball: StoredBallRecord; readonly outboxId?: string }
   | { readonly status: 'stale'; readonly actualLastSeq: number }
   | { readonly status: 'completed' }
   | { readonly status: 'not_found' };
@@ -522,6 +522,7 @@ export class PrismaSimulatorRepository implements SimulatorRepository {
       }
       return {
         status: 'committed',
+        outboxId,
         ball: {
           ...row.ball,
           createdAt: new Date(row.ball.createdAt),

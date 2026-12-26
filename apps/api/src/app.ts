@@ -78,6 +78,7 @@ import {
   InMemoryEventBus,
   isConfiguredRedisUrl,
   RedisEventBus,
+  toBallBroadcastEvent,
   type RealtimeEventBus,
 } from './realtime/realtime.bus.js';
 import { RealtimeMetrics } from './realtime/realtime.metrics.js';
@@ -267,7 +268,7 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
     if (outboxRepo) {
       outboxPublisher = new OutboxPublisher(outboxRepo, eventBus, {
         metrics: realtimeMetrics,
-        pollIntervalMs: options.outboxPollIntervalMs ?? 3_000,
+        pollIntervalMs: options.outboxPollIntervalMs ?? 5_000,
       });
     }
 
@@ -367,25 +368,38 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
       simulatorRepository,
       simLock,
       undefined,
-      (deliveries) => {
-        // Trigger immediate post-commit outbox flush for low broadcast latency.
+      (deliveries, meta) => {
+        // Trigger low-latency post-commit Redis publish when outbox row is already committed.
+        const firstBall = deliveries[0];
         if (outboxPublisher) {
-          void outboxPublisher.flush();
+          if (firstBall && meta?.outboxId && meta.inningsNumber !== undefined) {
+            const payload = toBallBroadcastEvent(firstBall, {
+              inningsNumber: meta.inningsNumber,
+              matchSlug: meta.matchSlug ?? null,
+            });
+            void outboxPublisher.publishCommittedNow(meta.outboxId, firstBall.matchId, payload);
+          } else {
+            void outboxPublisher.flush();
+          }
         }
         // Automatically score completed over predictions only when an over completes (legal ball 6).
-        const firstBall = deliveries[0];
         const overCompleted = Boolean(
           firstBall && firstBall.isLegal && firstBall.ballNumber === 6,
         );
         if (predictionsService && firstBall && (overCompleted || firstBall.isWicket)) {
-          void predictionsService
-            .scorePendingCompletedOvers(firstBall.matchId)
-            .catch((error: unknown) => {
-              console.warn(
-                '[predictions] Post-delivery scoring error:',
-                error instanceof Error ? error.message : 'Unknown error',
-              );
-            });
+          // Slight stagger keeps post-over scoring off the critical path of the next delivery tick.
+          const matchIdForScore = firstBall.matchId;
+          const timer = setTimeout(() => {
+            void predictionsService
+              ?.scorePendingCompletedOvers(matchIdForScore)
+              .catch((error: unknown) => {
+                console.warn(
+                  '[predictions] Post-delivery scoring error:',
+                  error instanceof Error ? error.message : 'Unknown error',
+                );
+              });
+          }, 250);
+          timer.unref?.();
         }
         // Non-blocking async AI commentary job enqueue + innings summary trigger.
         if (commentaryRepo && firstBall) {

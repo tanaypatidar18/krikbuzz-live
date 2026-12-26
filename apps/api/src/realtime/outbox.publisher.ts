@@ -1,3 +1,4 @@
+import type { RealtimeEvent } from '@krikbuzz/shared';
 import type { OutboxRepository } from './outbox.repository.js';
 import { calculateBackoffDelayMs, type RealtimeEventBus } from './realtime.bus.js';
 import type { RealtimeMetrics } from './realtime.metrics.js';
@@ -48,6 +49,44 @@ export class OutboxPublisher {
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
+    }
+  }
+
+  /**
+   * Low-latency post-commit fast path: publishes an event whose durable outbox
+   * row has ALREADY committed to PostgreSQL, then marks the row published
+   * asynchronously. If publication fails or the process crashes before marking,
+   * the periodic `flush()` loop retries cleanly from PostgreSQL.
+   */
+  async publishCommittedNow(
+    outboxId: string,
+    matchId: string,
+    payload: RealtimeEvent,
+  ): Promise<boolean> {
+    try {
+      if (payload.type === 'ball') {
+        await this.bus.publishBall(matchId, payload);
+      } else if (this.bus.publishEvent) {
+        await this.bus.publishEvent(matchId, payload);
+      } else {
+        return false;
+      }
+      if (this.metrics) {
+        this.metrics.eventsPublished += 1;
+      }
+      void this.outbox.markPublished(outboxId).catch((error: unknown) => {
+        console.warn(
+          '[outbox-publisher] Post-publish markPublished deferred to fallback:',
+          error instanceof Error ? error.message : 'Unknown error',
+        );
+      });
+      return true;
+    } catch (error) {
+      console.warn(
+        '[outbox-publisher] Direct post-commit publish failed; falling back to outbox poll:',
+        error instanceof Error ? error.message : 'Unknown error',
+      );
+      return false;
     }
   }
 
