@@ -1,0 +1,23 @@
+# Never upload local secrets or environment files to Vercel build source
+.env
+.env.*
+!.env.example
+
+# Dependencies & build caches
+node_modules
+.pnpm-store
+.next
+dist
+build
+out
+*.tsbuildinfo
+
+# Test artifacts & logs
+coverage
+playwright-report
+test-results
+blob-report
+logs
+*.log
+tmp
+*.tmp

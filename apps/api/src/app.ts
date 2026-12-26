@@ -159,6 +159,8 @@ export function createAppBundle(env: ApiEnv, options: CreateAppOptions = {}): Ap
       : new InMemoryMatchViewerPresence());
 
   app.disable('x-powered-by');
+  // Trust the first reverse-proxy hop (e.g., Render) so client IP rate limiting reads X-Forwarded-For accurately.
+  app.set('trust proxy', 1);
   app.use(helmet());
   app.use(
     cors({

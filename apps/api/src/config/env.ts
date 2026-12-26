@@ -85,7 +85,12 @@ export function getEnv(source: NodeJS.ProcessEnv = process.env): ApiEnv {
     return cachedEnv;
   }
 
-  const parsed = envSchema.safeParse(source);
+  const normalizedSource: NodeJS.ProcessEnv =
+    !emptyToUndefined(source['API_PORT']) && emptyToUndefined(source['PORT'])
+      ? { ...source, API_PORT: source['PORT'] }
+      : source;
+
+  const parsed = envSchema.safeParse(normalizedSource);
   if (!parsed.success) {
     const formatted = parsed.error.issues
       .map((issue) => `  - ${issue.path.join('.') || '<root>'}: ${issue.message}`)

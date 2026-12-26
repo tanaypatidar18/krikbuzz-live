@@ -44,7 +44,7 @@ function bootstrap(): void {
       })
     : null;
 
-  server.listen(env.API_PORT, () => {
+  server.listen(env.API_PORT, '0.0.0.0', () => {
     console.info(
       `[krikbuzz-api] Listening on http://localhost:${env.API_PORT} (env: ${env.NODE_ENV}, bus: ${eventBus.kind})`,
     );
